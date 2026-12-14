@@ -1,44 +1,76 @@
 {
-  "name": "melodicord",
-  "version": "1.0.3",
-  "description": "A powerful music library for Discord bots with support for Spotify and YouTube.",
-  "main": "index.js",
-  "types": "types/index.d.ts",
-  "scripts": {
-    "build": "npx tsc",
-    "test": "node test.js",
-    "prepublishOnly": "npm run build",
-    "start": "node dist/index.js"
-  },
-  "keywords": [
-    "discord",
-    "music",
-    "spotify",
-    "youtube",
-    "bot"
-  ],
-  "author": "va1les",
-  "license": "MIT",
-  "dependencies": {
-    "@discordjs/opus": "^0.10.0",
-    "@discordjs/voice": "^0.18.0",
-    "axios": "^1.8.1",
-    "prism-media": "^1.3.5",
-    "spottydl-better": "^0.3.121",
-    "ytdl-core": "npm:@distube/ytdl-core@^4.16.4"
-  },
-  "publishConfig": {
-    "access": "public"
-  },
-  "devDependencies": {
-    "typescript": "^5.8.2"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/va1les/melodicord.git"
-  },
-  "bugs": {
-    "url": "https://github.com/va1les/melodicord/issues"
-  },
-  "homepage": "https://github.com/va1les/melodicord#readme"
+    "name": "melodicord",
+    "version": "1.0.3",
+    "description": "Music metadata, local audio and optional Discord voice playback for Node.js.",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "scripts": {
+        "build": "tsc",
+        "typecheck": "tsc --noEmit",
+        "test": "npm run build && node --test",
+        "prepack": "npm run build"
+    },
+    "keywords": [
+        "music",
+        "spotify",
+        "discord",
+        "audio"
+    ],
+    "author": "va1les",
+    "license": "MIT",
+    "publishConfig": {
+        "access": "public"
+    },
+    "devDependencies": {
+        "@discordjs/voice": "^0.19.2",
+        "discord.js": "^14.28.1",
+        "@types/node": "^24.19.5",
+        "typescript": "^7.0.2",
+        "opusscript": "0.0.8"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/va1les/melodicord.git"
+    },
+    "bugs": {
+        "url": "https://github.com/va1les/melodicord/issues"
+    },
+    "homepage": "https://github.com/va1les/melodicord#readme",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        },
+        "./discord": {
+            "types": "./dist/discord.d.ts",
+            "default": "./dist/discord.js"
+        }
+    },
+    "files": [
+        "dist/**/*.js",
+        "dist/**/*.d.ts"
+    ],
+    "engines": {
+        "node": ">=22.12.0"
+    },
+    "peerDependencies": {
+        "@discordjs/opus": "^0.11.0",
+        "@discordjs/voice": "^0.19.2",
+        "discord.js": "^14.28.1",
+        "opusscript": "^0.0.8"
+    },
+    "peerDependenciesMeta": {
+        "@discordjs/opus": {
+            "optional": true
+        },
+        "@discordjs/voice": {
+            "optional": true
+        },
+        "discord.js": {
+            "optional": true
+        },
+        "opusscript": {
+            "optional": true
+        }
+    }
 }

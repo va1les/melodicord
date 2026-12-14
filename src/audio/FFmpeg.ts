@@ -1,0 +1,51 @@
+import { spawn } from 'node:child_process';
+import { PassThrough } from 'node:stream';
+
+const input = ['-v', 'error', '-protocol_whitelist', 'file', '-format_whitelist',
+    'aac,aiff,asf,flac,matroska,webm,mov,mp3,ogg,wav'];
+
+export async function getDuration(filename: string, signal?: AbortSignal) {
+    const probe = spawn('ffprobe', [
+        ...input, '-select_streams', 'a:0', '-show_entries', 'stream=index:format=duration',
+        '-of', 'json', '-i', filename
+    ], { windowsHide: true, signal, timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] });
+
+    let output = '';
+    probe.stdout.setEncoding('utf8').on('data', chunk => output += chunk);
+    await new Promise<void>((resolve, reject) => {
+        probe.once('error', reject);
+        probe.once('close', code => code === 0 ? resolve() : reject(new Error('Cannot probe audio file.')));
+    });
+
+    const info: { streams?: unknown[]; format?: { duration?: string } } = JSON.parse(output);
+    if (!info.streams?.length) throw new Error('No audio stream found.');
+    const seconds = Number(info.format?.duration);
+    return Number.isFinite(seconds) ? Math.round(seconds * 1000) : undefined;
+}
+
+export function decode(filename: string, seconds = 0) {
+    const child = spawn('ffmpeg', [
+        '-nostdin', ...input, '-ss', String(seconds), '-i', filename,
+        '-map', '0:a:0', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'
+    ], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+
+    const stream = new PassThrough();
+    let message = '';
+    child.stderr.setEncoding('utf8').on('data', chunk => message = (message + chunk).slice(-1024));
+    child.stdout.pipe(stream, { end: false });
+    child.stdout.on('error', error => stream.destroy(error));
+    child.once('error', error => stream.destroy(error));
+    stream.once('close', () => {
+        if (child.exitCode === null && !child.killed) child.kill();
+    });
+
+    const closed = new Promise<void>(resolve => {
+        child.once('close', code => {
+            if (code === 0) stream.end();
+            else stream.destroy(new Error(message.trim() || 'FFmpeg exited with code ' + code));
+            resolve();
+        });
+    });
+
+    return { stream, closed };
+}

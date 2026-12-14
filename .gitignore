@@ -1,15 +1,10 @@
-# Node.js
-package-lock.json/
 node_modules/
 dist/
-
-# TypeScript
 *.tsbuildinfo
-
-# Logs
-npm-debug.log
-yarn-debug.log
-yarn-error.log
-
-# Optional npm cache directory
+*.tgz
+*.log
 .npm/
+.env
+.env.*
+!.env.example
+.cache/

@@ -1,228 +1,130 @@
 # Melodicord
 
-A powerful music library for Discord bots with support for Spotify and YouTube.
+Melodicord searches music metadata, opens local audio and plays tracks in Discord voice channels. The core works without Discord.
 
 ## Installation
 
-To install `melodicord`, use npm:
+This README describes the source checkout. The changes are unreleased. To build and test locally, use Node.js 24 LTS (minimum 22.12) and npm.
 
-```bash
-npm install melodicord
+```sh
+npm ci
+npm run typecheck
+npm test
+npm pack
 ```
 
-## Usage
+Install the resulting archive in your application with `npm install /path/to/melodicord-1.0.3.tgz`. The core has no required npm runtime dependencies. TypeScript applications need Node types, for example `npm install -D @types/node@24`.
 
-Here is a simple example of how to integrate `melodicord` into your Discord bot:
+Install [FFmpeg](https://ffmpeg.org/download.html) on your PATH for audio. Local lookup uses `ffprobe`, Discord playback uses `ffmpeg` and the manual example uses `ffplay`. Tests use real FFmpeg and ffprobe with generated audio. Spotify lookup alone needs none of these binaries.
 
-```javascript
-const Discord = require("discord.js");
-const client = new Discord.Client({
-    intents: [Intents.FLAGS.GUILDS, Intents.FLAGS.GUILD_MESSAGES, Intents.FLAGS.GUILD_VOICE_STATES]
-    // intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.GuildVoiceStates] for discord.js v14
-});
-const { Player } = require('melodicord');
-
-const player = new Player(client, {
-    spotifyClient: { clientId: 'yourClientId', clientSecret: 'yourClientSecret' },
-    leaveOnEnd: true, // Leave the voice channel when the queue ends
-    leaveOnEmpty: true, // Leave if no one is in the voice channel
-    timeout: 0, // Disable timeout for leaving channels
-});
-
-// Assign player to client
-client.player = player;
-
-// Add event listeners for various events
-client.player.on('songStarted', (queue, song) => {
-    console.log(`Now playing: ${song.title}`);
-});
-
-client.player.on('songEnded', (queue, song) => {
-    console.log(`Song ended: ${song.title}`);
-});
-
-client.player.on('songAdd', (queue, song) => {
-    console.log(`Added song to queue: ${song.title}`);
-});
-
-client.player.on('playlistAdd', (queue, playlist) => {
-    console.log(`Added playlist to queue: ${playlist.title}`);
-});
-
-client.player.on('channelEmpty', (queue) => {
-    console.log('No users in the voice channel, leaving...');
-});
-
-client.player.on('clientDisconnect', (queue) => {
-    console.log('Client disconnected from the voice channel');
-});
-
-client.player.on('queueEnd', (queue) => {
-    console.log('Queue has ended');
-});
-```
-
-### Available Events
-
-The following events are available for you to listen to in your bot:
-
-- `songStarted`: Emitted when a song starts playing.
-- `songEnded`: Emitted when a song ends.
-- `songAdd`: Emitted when a song is added to the queue.
-- `playlistAdd`: Emitted when a playlist is added to the queue.
-- `channelEmpty`: Emitted when there are no users left in the voice channel.
-- `clientDisconnect`: Emitted when the client disconnects from the voice channel.
-- `queueEnd`: Emitted when the queue is empty and the bot has finished playing.
-
-### Configuration Options
-
-You can configure the following options when initializing the `Player`:
-
-- `spotifyClient`: An object containing your `clientId` and `clientSecret` for Spotify integration.
-- `leaveOnEnd`: Whether the bot should leave the voice channel when the queue ends (default: `true`).
-- `leaveOnEmpty`: Whether the bot should leave the voice channel when no users are left (default: `true`).
-- `timeout`: The amount of time (in milliseconds) before the bot leaves the channel if it's idle (default: `0`).
-
-### Commands
-
-Here are the commands you can implement using `melodicord` to control your music bot:
+## Core
 
 ```js
-client.on('messageCreate', async (message) => {
-    if (message.author.bot) return;
+import { Melodicord } from 'melodicord';
 
-    const args = message.content.split(' ');
+const music = new Melodicord({ localDir: './music' });
+const [track] = await music.search('live/session.flac');
+if (!track) throw new Error('No matching track');
 
-    // Play command
-    if (message.content.startsWith('!play')) {
-        const query = args.slice(1).join(' ');
-        if (!message.member.voice.channel) {
-            return message.reply('You need to join a voice channel first!');
-        }
-
-        let queue = client.player.getQueue(message.guild.id);
-        if (!queue) queue = client.player.createQueue(message.guild.id, { data: { channel: message.channel } });
-
-        if (!queue.connection) {
-            await queue.join(message.member.voice.channel);
-        }
-
-        await message.reply('🔄 Searching and downloading track(s)... Please wait.');
-
-        try {
-            const { source, added_tracks } = await queue.play(query, {
-                requestedBy: message.author.toString(),
-                onTrackDownloadStart: async (track) => {
-                    await message.edit({ content: `🎶 Downloading **${track.title}** by ${track.author.name}...` });
-                },
-            });
-
-            if (!added_tracks.length) {
-                throw new Error('No tracks were added.');
-            }
-
-            await message.edit({
-                content: `${added_tracks.length === 1 ? `🎶 **[${added_tracks[0].title}](${added_tracks[0].url})** added to the queue.` : `🎶 Successfully added ${added_tracks.length} tracks from **${source}** to the queue.`}`,
-            });
-        } catch (error) {
-            console.error('Error during play:', error);
-            await message.reply('❌ Failed to find or play the song.');
-        }
-    }
-
-    // Skip command
-    if (message.content === '!skip') {
-        const queue = client.player.getQueue(message.guild.id);
-        const track = queue.current();
-        queue.skip();
-        message.channel.send(`⏭️ Skipped **${track.title}** by ${track.author.name}.`);
-    }
-
-    // Skip to a specific track command
-    if (message.content.startsWith('!skipto')) {
-        const index = parseInt(args[1]);
-        const queue = client.player.getQueue(message.guild.id);
-        if (index < 1 || index >= queue.size()) {
-            return message.channel.send('Invalid track index.');
-        }
-        queue.skipTo(index);
-        message.channel.send(`⏩ Skipped to track #${index}`);
-    }
-
-    // Stop command
-    if (message.content === '!stop') {
-        const queue = client.player.getQueue(message.guild.id);
-        queue.stop();
-        message.channel.send('Playback stopped and queue cleared');
-    }
-
-    // Pause command
-    if (message.content === '!pause') {
-        const queue = client.player.getQueue(message.guild.id);
-        queue.setPaused(true);
-        message.channel.send('Paused the song');
-    }
-
-    // Resume command
-    if (message.content === '!resume') {
-        const queue = client.player.getQueue(message.guild.id);
-        queue.setPaused(false);
-        message.channel.send('Resumed the song');
-    }
-
-    // Volume command
-    if (message.content.startsWith('!volume')) {
-        const volume = parseInt(args[1]);
-        const queue = client.player.getQueue(message.guild.id);
-        queue.setVolume(volume / 100);
-        message.channel.send(`🔊 Volume set to **${volume}%**`);
-    }
-
-    // Repeat command
-    if (message.content.startsWith('!repeat')) {
-        const mode = parseInt(args[1]);
-        const queue = client.player.getQueue(message.guild.id);
-        queue.setRepeatMode(mode);
-        message.channel.send(`🔁 Repeat mode set to **${mode === 0 ? 'off' : (mode === 1 ? 'track' : 'queue')}**`);
-    }
-
-    // Clear queue command
-    if (message.content === '!clearQueue') {
-        const queue = client.player.getQueue(message.guild.id);
-        queue.clear();
-        message.channel.send('Queue has been cleared');
-    }
-
-    // Shuffle command
-    if (message.content === '!shuffle') {
-        const queue = client.player.getQueue(message.guild.id);
-        queue.shuffle();
-        message.channel.send('Shuffled the queue');
-    }
-
-    // Remove track command
-    if (message.content.startsWith('!remove')) {
-        const index = parseInt(args[1]);
-        const queue = client.player.getQueue(message.guild.id);
-        if (index < 1 || index >= queue.size()) {
-            return message.channel.send('Invalid track index.');
-        }
-        const track = queue.remove(index);
-        message.channel.send(`🗑️ Track **${track.title}** has been removed from the queue.`);
-    }
-
-    // Now playing command
-    if (message.content === '!nowPlaying') {
-        const queue = client.player.getQueue(message.guild.id);
-        if (!queue || !queue.current) {
-            return message.channel.send('No tracks are currently playing.');
-        }
-        const track = queue.current();
-        message.channel.send(`🎶 Now playing: **${track.title}** by ${track.author.name}`);
-    }
-});
+const file = await music.getAudio(track);
+try {
+    console.log(track.title, track.duration, file.filename);
+} finally {
+    await file.release();
+}
 ```
 
-### License
+To hear a file without Discord, run `npm run build` and then `node examples/local.mjs "./music/live/session.flac"` from the checkout.
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+- `search(query, { limit, market, signal })` returns the first provider's non-empty `Track[]`. Provider errors propagate.
+- `localDir` enables lookup by relative filename. Use a dedicated directory containing audio you can share. Absolute paths, traversal and links outside it are rejected. Supported extensions include MP3, FLAC, WAV, M4A, AAC, Ogg, Opus, AIFF, WebM and WMA. Local titles come from filenames.
+- `getAudio(track, signal?)` returns a filename and an idempotent async `release()`. The caller owns local files. Streams are cached under `downloadDir` (default `melodicord` in the OS temp directory) until the last user releases them. Queues release their own files.
+- Core events are `search(query, tracks)` and `audioReady(track, filename)`.
+- Each track has `title`, `artists` and a metadata source `from`. When available, it also carries `id`, `album`, `milliseconds`, formatted `duration`, `releaseDate`, `thumbnail`, `isrc`, `url`, `playlist` and `audio` with its own source and ID.
+
+### Spotify
+
+```js
+import { Melodicord } from 'melodicord';
+
+const music = new Melodicord({
+    spotifyClient: {
+        clientId: process.env.SPOTIFY_CLIENT_ID,
+        clientSecret: process.env.SPOTIFY_CLIENT_SECRET,
+        market: 'GB'
+    }
+});
+
+const tracks = await music.search('Miles Davis', { limit: 5 });
+for (const track of tracks) console.log(track.title, track.url);
+```
+
+Keep [client credentials](https://developer.spotify.com/personal/documentation/web-api/concepts/client-credentials-flow) on the server. Set your own market. No country is assumed, and without one Spotify may mark content unavailable. Text search requests one track by default. Spotify track, album and playlist URLs and URIs are supported. Collections follow all available pages. Missing, local and unavailable Spotify entries are skipped.
+
+Access depends on the app's [API tier and playlist permissions](https://developer.spotify.com/personal/documentation/web-api/references/changes/december-2026). Artist top tracks and user authorization are unsupported. HTTP failures raise `SpotifyError` with `status` and optional `retryAfter` in seconds. A 401 triggers one token refresh. Short [rate limits](https://developer.spotify.com/personal/documentation/web-api/concepts/rate-limits-personal) with Retry-After up to 30 seconds are retried once. Quota errors propagate immediately.
+
+Spotify provides metadata only. Playing a Spotify result requires a separate authorized audio source. There is no automatic matching or YouTube extraction.
+
+### Providers
+
+Pass custom providers in `metadataProviders` and `audioProviders` to either constructor. They run in array order before built-ins. An empty array of results or an undefined audio source lets the next provider try.
+
+- `MetadataProvider.search(query, options)` returns a promise of `TrackOptions[]`.
+- `AudioProvider.resolve(track, signal?)` returns a promise of `{ source, id, filename }`, `{ source, id, open }` or `undefined`. Use stable IDs within each source. `open(signal)` returns a promise of a Node readable stream and should respect cancellation. Only return files and streams you have permission to play.
+
+## Discord
+
+Install the optional peers in your bot project. [Discord Voice](https://discord.js.org/docs/packages/voice/stable) includes DAVE support. The queue enables it on join. The example uses the Opus version supported by prism-media 1.3.5.
+
+```sh
+npm install discord.js@^14.28.1 @discordjs/voice@^0.19.2 opusscript@0.0.8
+```
+
+Use a client with the Guilds and GuildVoiceStates intents and a bot with Connect and Speak permissions. In a CommonJS bot with an existing client and a voice channel:
+
+```js
+const { Player } = require('melodicord/discord');
+
+client.player = new Player(client, {
+    localDir: './music',
+    leaveOnEnd: false,
+    leaveOnEmpty: true,
+    timeout: 30000
+});
+
+client.player.on('songStarted', (queue, track) => console.log(track.title));
+client.player.on('playbackError', (queue, error) => console.error(error));
+
+async function play(channel, query) {
+    const guildId = channel.guild.id;
+    const queue = client.player.getQueue(guildId) ?? client.player.createQueue(guildId);
+    if (!queue.connection) await queue.join(channel);
+    return queue.play(query);
+}
+```
+
+Call `await play(channel, 'live/session.flac')` in your command handler and catch lookup or audio errors. Both leave options default to `true`. The empty-channel timeout is in milliseconds and defaults to zero. With `leaveOnEnd: false`, an exhausted queue stays connected and can play again.
+
+| API | Behavior |
+| --- | --- |
+| `player.search()`, `player.core` | Search with the same options as the core or access the core directly. |
+| `player.createQueue(guildId, { data })`, `getQueue(guildId)`, `deleteQueue(guildId)` | Create or reuse a queue, look it up, or stop it. A missing lookup returns null. |
+| `queue.play(queryOrTrack, { requestedBy, onTrackDownloadStart })` | Enqueue tracks in call order. Resolves to `{ source, addedTracks, added_tracks }`. Options are optional. |
+| `current()`, `size()`, `isEmpty()`, `tracks` | Inspect the queue. Read `track.positionMs` or `track.getCurrentDuration()` for playback position. |
+| `skip()`, `skipTo(index)`, `remove(index)`, `shuffle()` | Skip the current track or edit upcoming tracks. Index 0 is current, index 1 is next. |
+| `setPaused(boolean)`, `setPause(boolean)`, `seek(seconds)` | Pause, resume or seek within a known duration. Seeking preserves pause. |
+| `setVolume(value)`, `setRepeatMode(mode)` | Volume ranges from 0 to 2. Repeat modes are 0 off, 1 current track and 2 queue. |
+| `clear()`, `stop()`, `leave()` | Clear cancels pending additions and playback. Stop and leave also disconnect and destroy the queue. |
+| `player.destroy()` | Stop every queue and detach the Discord listener. |
+
+Player events include `songAdd`, `songStarted`, `songEnded` (queue, track), `playlistAdd` (queue, playlist with tracks), `playbackError` (queue, error), and `channelEmpty`, `clientDisconnect`, `queueEnd`, `queueDestroyed` (queue).
+
+## Migrating from 1.x
+
+- Use `melodicord/discord` for typed or ESM imports of `Player` and `Queue`. Legacy CommonJS `require('melodicord').Player` and `.Queue` load the integration lazily.
+- `search` returns `Track` instances. `name` aliases `title`, and `author` is the optional first artist. `MelodicordSpotifyClient` aliases `Spotify`. Choose a market explicitly.
+- Replace direct queue mutation or `add()` with `play(track)`. Use `getAudio()` for file access. `Downloader.downloadTrack()` now takes an audio source and returns a releasable file. HTML search, implicit Spotify-to-YouTube downloads and the old JSON cache have been removed.
+
+## License
+
+[MIT](LICENSE)

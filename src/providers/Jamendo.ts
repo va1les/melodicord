@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { openMedia, readJson, retryAfter } from '../audio/HTTP';
 import { Matcher } from '../Matcher';
 import { Track } from '../Track';
-import type { AudioProvider, MetadataProvider, SearchOptions } from './types';
+import { AudioUnavailableError, type AudioProvider, type AudioPurpose, type MetadataProvider, type SearchOptions } from './types';
 
 interface Item {
     id: string;
@@ -28,13 +28,14 @@ interface JamendoResponse {
 
 function toTrack(item: Item) {
     return new Track({
-        from: 'jamendo', id: String(item.id), title: item.name, url: item.shareurl,
+        from: 'jamendo', id: String(item.id), title: item.name,
+        url: item.shareurl || 'https://www.jamendo.com/track/' + item.id,
         artists: item.artist_name ? [{ name: item.artist_name }] : [],
         album: item.album_name || undefined, releaseDate: item.releasedate || undefined,
         milliseconds: item.duration ? Math.round(item.duration * 1000) : undefined,
         trackNumber: item.position || undefined, genres: item.musicinfo?.tags?.genres,
         thumbnail: item.image || undefined, license: item.license_ccurl || undefined,
-        downloadAllowed: item.audiodownload_allowed === true
+        playbackAvailable: !!item.audio, downloadAllowed: item.audiodownload_allowed
     });
 }
 
@@ -81,13 +82,15 @@ export class Jamendo implements MetadataProvider, AudioProvider {
     private async getItem(id: string, signal?: AbortSignal) {
         if (!/^\d+$/.test(id)) throw new Error('Invalid Jamendo track ID.');
         const [item] = await this.request({ id }, signal);
-        if (!item || String(item.id) !== id) throw new Error('Jamendo track unavailable.');
+        if (!item) throw new AudioUnavailableError('Jamendo track unavailable.');
+        if (String(item.id) !== id) throw new Error('Unexpected Jamendo track ID.');
         return item;
     }
 
-    async resolve(track: Track, signal?: AbortSignal, purpose: 'playback' | 'export' = 'playback') {
+    async resolve(track: Track, signal?: AbortSignal, purpose: AudioPurpose = 'playback') {
         if (track.from === 'local') return;
-        if (track.from === this.name && track.downloadAllowed === false) {
+        const streamOnly = purpose === 'playback';
+        if (!streamOnly && track.from === this.name && track.downloadAllowed === false) {
             throw new Error('Jamendo artist does not allow downloads.');
         }
         let id = track.ids.jamendo;
@@ -97,11 +100,12 @@ export class Jamendo implements MetadataProvider, AudioProvider {
             id = Matcher.match(track, candidates).id!;
         }
         const item = await this.getItem(id, signal);
-        if (item.audiodownload_allowed !== true) throw new Error('Jamendo artist does not allow downloads.');
-        const link = purpose === 'export' ? item.audiodownload : item.audio;
-        if (!link) throw new Error('Jamendo audio unavailable for ' + purpose + '.');
+        if (!streamOnly && item.audiodownload_allowed !== true) throw new Error('Jamendo artist does not allow downloads.');
+        const link = streamOnly ? item.audio : item.audiodownload;
+        if (!link) throw new AudioUnavailableError('Jamendo audio unavailable for ' + purpose + '.');
         return {
-            source: this.name, id, license: item.license_ccurl, url: item.shareurl,
+            source: this.name, id, streamOnly, license: item.license_ccurl,
+            url: item.shareurl || 'https://www.jamendo.com/track/' + id,
             async open(signal: AbortSignal) {
                 const response = await openMedia(new URL(link), ['jamendo.com'], signal);
                 if (!/^(audio\/|application\/octet-stream)/i.test(response.headers['content-type'] ?? '')) {

@@ -19,9 +19,15 @@ Put [FFmpeg](https://ffmpeg.org/download.html) with libmp3lame and `ffprobe` on 
 
 ## Console demo
 
-Run `npm run demo` in the checkout. The command builds the package and starts [examples/search.mjs](examples/search.mjs). Copy [.env.example](.env.example) to `.env` to configure the optional keys, public contact, music directory and output directory.
+From the repository root, install dependencies once with `npm ci`, then run `npm run demo`. The command builds the package and starts [examples/search.mjs](examples/search.mjs). No `.env` or credentials are needed to try MusicBrainz:
 
-Enter an artist, title or `Artist - Title` to search online. MusicBrainz works without credentials. Jamendo needs `JAMENDO_CLIENT_ID`. Spotify needs both client credentials. To try it offline, put MP3s in `./music` and enter `local: Artist` or a relative filename. Select a number, review the available source and license, then enter `y` to export. The demo reads the saved tags back. Enter 0 to search again or an empty query to exit.
+1. Enter `musicbrainz: isrc:QMNYZ1200002` to find Kimiko Ishizaka's *Goldberg Variations, Variatio 1*. MusicBrainz supplies metadata, not audio.
+2. For an offline audio test, put an MP3 you can use in `./music`, enter its relative filename, choose `1` and confirm with `y`. The export appears in `./downloads`; the original is kept. This step requires `ffmpeg` and `ffprobe` on PATH.
+3. For optional settings, copy [.env.example](.env.example) to `.env` (`Copy-Item .env.example .env` in PowerShell if `.env` doesn't already exist). Fill in only the services you want to test. Never commit or share the `.env` file.
+
+The demo lists configured sources before connecting. Enter an artist, title or `Artist - Title` for combined search. Use `musicbrainz: Bach`, `spotify: Miles`, `jamendo: Jazz` or `local: Artist` for one source. A relative filename stays local. MusicBrainz needs no key; Jamendo needs `JAMENDO_CLIENT_ID` and Spotify needs both client credentials. An unavailable music directory is skipped. Configuration does not prove connectivity: the first search checks the service and reports failures by source.
+
+Results distinguish catalog metadata from known audio availability. Select a number, review the actual audio source and license, then enter `y` to export with a unique filename. The demo reads the saved tags back. Enter 0 to search again or an empty query to exit.
 
 ## Core
 
@@ -43,9 +49,9 @@ try {
 To hear a file without Discord, run `npm run build` and then `node examples/local.mjs "./music/live/session.flac"` from the checkout.
 
 - `localDir` enables lookup by relative filename. Use a dedicated directory containing audio you can share. Absolute paths, traversal and links outside it are rejected. Supported extensions include MP3, FLAC, WAV, M4A, AAC, Ogg, Opus, AIFF, WebM and WMA. MP3s use ID3 metadata when available. Other titles come from filenames.
-- `getAudio(track, signal?)` returns a filename and an idempotent async `release()`. The caller owns local files. Streams are cached under `downloadDir` (default `melodicord` in the OS temp directory) until the last user releases them. Queues release their own files.
+- `getAudio(track, signal?)` returns a filename and an idempotent async `release()`. The caller owns local files. Only file-capable sources are cached under `downloadDir` (default `melodicord` in the OS temp directory) until the last user releases them. Queues release their own files. `getPlayback(track, signal)` returns either a releasable file or a Node readable for streaming-only sources; consume or destroy that stream instead of saving it.
 - Core events are `search(query, tracks)`, `providerError(name, error)` and `audioReady(track, filename)`.
-- Tracks have a `title`, `artists`, metadata source `from` and provider `ids`. Optional fields include `id`, `mbid`, `releaseMbid`, `album`, `albumArtist`, `trackNumber`, `discNumber`, `milliseconds`, `duration`, `releaseDate`, `genres`, `version`, `thumbnail`, `isrc`, `url`, `license`, `downloadAllowed`, `playlist` and the resolved `audio` source.
+- Tracks have a `title`, `artists`, metadata source `from` and provider `ids`. Optional fields include `id`, `mbid`, `releaseMbid`, `album`, `albumArtist`, `trackNumber`, `discNumber`, `milliseconds`, `duration`, `releaseDate`, `genres`, `version`, `thumbnail`, `isrc`, `url`, `license`, `playbackAvailable`, `downloadAllowed`, `playlist` and the resolved `audio` source.
 
 ## Search and matching
 
@@ -64,7 +70,7 @@ for (const { provider, error } of tracks.errors) console.warn(provider, error.me
 for (const track of tracks) console.log(track.title, track.from, track.url);
 ```
 
-By default, search tries providers in order until one returns results. Select a single source with `providers: 'spotify'`, an ordered set with an array, or every configured source with `mode: 'all'`. Arrays default to all selected providers. Set `mode: 'first'` to use fallback order. Explicitly selecting `local` enables text search of MP3 tags and filenames directly under `localDir`.
+By default, search tries providers in order until one returns results. Select a single source with `providers: 'spotify'`, an ordered set with an array, or every configured source with `mode: 'all'`. Arrays default to all selected providers. Set `mode: 'first'` to use fallback order. `mode: 'all'` and explicitly selecting `local` both include text search of MP3 tags and filenames directly under `localDir`. The default sequential search still uses local files only by relative filename.
 
 Combined text results alternate between providers up to `limit`, respecting each provider's page size. Duplicate ISRCs or source IDs are filtered by default. Album and playlist queries return a separate ordered collection, including repetitions, without the text limit. First-mode errors propagate. Combined search exposes partial failures in `tracks.errors` and rejects if failures leave no results. Pass `signal` to cancel.
 
@@ -76,9 +82,14 @@ Use your application's name, version and public URL or email in the User-Agent. 
 
 Search using text, a Jamendo track URL or `jamendo:12345`. `music.resolveAudio(track, 'playback')` checks the playback source. Use `'export'` to check the download source. For recordings from other catalogs, `music.candidates(track, 'jamendo')` returns ranked candidates. `Matcher.rank(track, candidates)` and `Matcher.match(track, candidates)` also work offline.
 
-Matching compares ISRC, normalized title, primary artist, duration, album and version. Automatic selection needs a unique score of at least 90 out of 100. Incompatible versions, weak matches and tied leaders prevent automatic selection. The matching score is a heuristic.
+Matching compares ISRC, normalized title, primary artist, duration, album and version. Automatic selection needs at least 90 out of 100 and a lead of at least 10 points over the runner-up. For example, 95 versus 90 is ambiguous. Incompatible versions and weak matches are rejected. The matching score is a heuristic.
 
-Jamendo exposes separate [stream and download URLs](https://developer.jamendo.com/v3.0/tracks). Both Melodicord operations store a file, so both require explicit `audiodownload_allowed` permission. A [download permission](https://developer.jamendo.com/v3.0/tracks/file) does not grant redistribution rights. Check the actual audio source's license and attribution requirements before use.
+Jamendo exposes separate [stream and download URLs](https://developer.jamendo.com/v3.0/tracks). Treat the operations separately:
+
+- **Playback:** the queue pipes `audio` directly into FFmpeg. It does not write a playback file. Seek and repeat open a fresh stream. The artist's download flag is not a streaming flag.
+- **Temporary file:** `getAudio()` requests `'cache'`. Melodicord conservatively requires the same permission as a download, uses `audiodownload` and removes the cache file on the last release. Release it promptly; do not build offline access around a cache.
+- **Export:** `download()` is an explicit, permanent operation. The provider rechecks `audiodownload_allowed === true` and requires an `audiodownload` URL. It never substitutes the stream. See [download permissions](https://developer.jamendo.com/v3.0/tracks/file).
+- **Redistribution:** a download flag does not authorize redistribution, public playback or commercial use. Check the individual license, credit the artist and Jamendo, and link to the original track. Follow [Jamendo API terms §§3–4](https://devportal.jamendo.com/api_terms_of_use), including limits on caching, offline access and commercial applications. The demo does not grant any rights.
 
 ## MP3 export and tags
 
@@ -96,13 +107,13 @@ console.log(await music.metadata.read(saved.path));
 // To clear ID3 tags explicitly, use await music.metadata.remove(saved.path).
 ```
 
-`download` converts audio to a permanent MP3. The default bitrate is 192 kbps. A higher target bitrate cannot restore lost detail. The output directory must support hard links. Existing files are preserved and duplicate names fail with `EEXIST`. Temporary inputs are released automatically. Set `timeout` in milliseconds (default 120000), `maxBytes` for input and output (default 100 MiB) or pass an AbortSignal as `signal`.
+`download` converts audio to a permanent MP3. The default bitrate is 192 kbps. A higher target bitrate cannot restore lost detail. Set `onConflict` to `'error'` (default, `EEXIST`), `'unique'` (adds ` (2)`, ` (3)`, etc.) or `'overwrite'` (explicit replacement only after encoding and tagging succeed). The first two policies use atomic hard links and require a supporting filesystem. Overwrite uses a same-directory rename and refuses to replace the input audio itself. Temporary inputs are released automatically. Set `timeout` in milliseconds (default 120000), `maxBytes` for input and output (default 100 MiB) or pass an AbortSignal as `signal`.
 
 Metadata defaults to enabled and covers to disabled. The same `Metadata` module reads and patches ID3 tags including album artist, release date, disc number, genre and ISRC. Use `releaseDate` for a full date, `genre` or `artist` for one or more strings. Legacy ID3v2.2/2.3 writes migrate readable common fields to ID3v2.4. Unrecognized legacy frames may not survive migration.
 
 `cover: true` uses a specific [Cover Art Archive release](https://musicbrainz.org/doc/Cover_Art_Archive/API), an embedded local cover or an approved thumbnail. You can also supply a file path, Buffer or approved HTTPS URL. JPEG and PNG covers are limited to 5 MiB. Missing covers return `coverError` unless `requireCover: true` is set. Use only artwork you have permission to embed. Spotify thumbnails are excluded from automatic embedding.
 
-The built-in media client checks hosts, resolved public IPs and redirects. Jamendo audio is restricted to Jamendo hosts. To allow other trusted cover domains, pass `coverHosts: ['images.example.org']` to the constructor. Treat local paths, custom providers and configuration as trusted application input.
+The built-in media client checks hosts, resolved public IPs and redirects. Jamendo audio is restricted to Jamendo hosts. To allow other trusted cover domains, pass `coverHosts: ['images.example.org']` to the constructor. Treat local paths, custom providers and configuration as trusted application input. Catalog requests use Node's `fetch`. If your Node version supports [`--use-env-proxy`](https://nodejs.org/learn/http/enterprise-network-configuration), enable it explicitly to use configured environment proxies for catalog requests. The guarded media client connects directly with verified DNS and TLS; an API request succeeding through a proxy does not prove the cover or audio host is reachable.
 
 ### Spotify
 
@@ -129,10 +140,10 @@ Spotify provides metadata only. Playing a Spotify result requires a separate aut
 
 ### Providers
 
-Pass custom providers in `metadataProviders` and `audioProviders` to either constructor. They run in array order before built-ins. An empty array of results or an undefined audio source lets the next provider try.
+Pass custom providers in `metadataProviders` and `audioProviders` to either constructor. They run in array order before built-ins. An empty search result or an undefined audio source lets the next provider try. Throw `AudioUnavailableError` from `resolve` or `open` for a missing recording or ambiguous match. Authentication, access denial, network failures, rate limits and cancellation must not be reported as misses: they stop the operation.
 
 - `MetadataProvider.search(query, options)` returns a promise of `TrackOptions[]`. Specify `name` for explicit selection.
-- `AudioProvider.resolve(track, signal?, purpose?)` returns a promise of `{ source, id, filename }`, `{ source, id, open }` or `undefined`. Check permission for the requested purpose. Use stable IDs within each source. `open(signal)` returns a promise of a Node readable stream and should respect cancellation. Custom providers must enforce their own network policy.
+- `AudioProvider.resolve(track, signal?, purpose?)` returns a promise of `{ source, id, filename }`, `{ source, id, open }` or `undefined`. Check permission for `'playback'`, `'cache'` and `'export'` independently. Return `streamOnly: true` for a playback stream that must not be cached or exported. Use stable IDs within each source. `open(signal)` returns a promise of a Node readable stream and should respect cancellation. Custom providers must enforce their own network policy.
 
 ## Discord
 

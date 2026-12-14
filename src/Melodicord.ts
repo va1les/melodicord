@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import type { Readable } from 'node:stream';
 import { Downloader, type AudioFile, type DownloadOptions } from './Downloader';
 import { Metadata } from './Metadata';
 import { Matcher } from './Matcher';
@@ -7,7 +8,8 @@ import { Jamendo } from './providers/Jamendo';
 import { Track } from './Track';
 import { Local } from './providers/Local';
 import { Spotify, type SpotifyClientOptions } from './providers/Spotify';
-import type { AudioProvider, MetadataProvider, SearchOptions } from './providers/types';
+import { AudioUnavailableError, type AudioProvider, type AudioPurpose, type AudioSource,
+    type MetadataProvider, type SearchOptions } from './providers/types';
 
 export type SearchResults = Track[] & { readonly errors: { provider: string; error: unknown }[] };
 
@@ -127,39 +129,82 @@ export class Melodicord extends EventEmitter<{
         return Matcher.rank(track, await this.search(query, { providers: provider, limit: 10, signal }));
     }
 
-    async resolveAudio(track: Track, purpose: 'playback' | 'export' = 'playback', signal?: AbortSignal) {
+    private async withAudio<T>(track: Track, purpose: AudioPurpose, signal: AbortSignal | undefined,
+        use: (audio: AudioSource) => Promise<T>) {
+        let unavailable: AudioUnavailableError | undefined;
+        signal?.throwIfAborted();
         for (const provider of this.audioProviders) {
-            signal?.throwIfAborted();
-            const audio = await provider.resolve(track, signal, purpose);
-            signal?.throwIfAborted();
-            if (audio) return audio;
+            try {
+                const audio = await provider.resolve(track, signal, purpose);
+                signal?.throwIfAborted();
+                if (!audio) continue;
+                if ('open' in audio && audio.streamOnly && purpose !== 'playback') {
+                    throw new Error('Streaming-only audio cannot be saved.');
+                }
+                return await use(audio);
+            } catch (error) {
+                signal?.throwIfAborted();
+                if (!(error instanceof AudioUnavailableError)) throw error;
+                unavailable = error;
+            }
         }
-        throw new Error('No audio provider for "' + track.title + '". Metadata alone cannot be played.');
+        throw unavailable ?? new AudioUnavailableError('No audio provider for "' + track.title + '". Metadata alone cannot be played.');
     }
 
-    private async acquire(track: Track, purpose: 'playback' | 'export', signal: AbortSignal, maxBytes?: number) {
-        const audio = await this.resolveAudio(track, purpose, signal);
-        const file = await this.downloader.downloadTrack(audio, signal, maxBytes, purpose);
+    resolveAudio(track: Track, purpose: AudioPurpose = 'playback', signal?: AbortSignal) {
+        return this.withAudio(track, purpose, signal, async audio => audio);
+    }
+
+    private acquire(track: Track, purpose: 'playback', signal: AbortSignal): Promise<AudioFile | Readable>;
+    private acquire(track: Track, purpose: 'cache' | 'export', signal: AbortSignal, maxBytes?: number): Promise<AudioFile>;
+    private acquire(track: Track, purpose: AudioPurpose, signal: AbortSignal, maxBytes?: number) {
+        return this.withAudio(track, purpose, signal, async audio => {
+            const info = { source: audio.source, id: audio.id, license: audio.license, url: audio.url };
+            if (purpose === 'playback' && 'open' in audio && audio.streamOnly) {
+                const stream = await audio.open(signal);
+                if (signal.aborted) {
+                    stream.destroy();
+                    signal.throwIfAborted();
+                }
+                track.audio = info;
+                return stream;
+            }
+            const file = await this.downloader.downloadTrack(audio, signal, maxBytes, purpose);
+            try {
+                signal.throwIfAborted();
+                track.audio = info;
+                this.emit('audioReady', track, file.filename);
+                return file;
+            } catch (error) {
+                await file.release();
+                throw error;
+            }
+        });
+    }
+
+    async getPlayback(track: Track, signal: AbortSignal) {
+        // Bound startup, not the duration of a live response.
+        const timeout = new AbortController();
+        const timer = setTimeout(() => timeout.abort(new Error('Audio startup timed out.')), 120000);
         try {
-            signal.throwIfAborted();
-            track.audio = { source: audio.source, id: audio.id, license: audio.license, url: audio.url };
-            this.emit('audioReady', track, file.filename);
-            return file;
-        } catch (error) {
-            await file.release();
-            throw error;
+            return await this.acquire(track, 'playback', AbortSignal.any([signal, timeout.signal]));
+        } finally {
+            clearTimeout(timer);
         }
     }
 
     getAudio(track: Track, signal?: AbortSignal): Promise<AudioFile> {
         const timeout = AbortSignal.timeout(120000);
-        return this.acquire(track, 'playback', signal ? AbortSignal.any([signal, timeout]) : timeout);
+        return this.acquire(track, 'cache', signal ? AbortSignal.any([signal, timeout]) : timeout);
     }
 
     async download(track: Track, options: DownloadOptions) {
         const { timeout = 120000, bitrate = 192, format = 'mp3' } = options;
         if (format !== 'mp3') throw new Error('Only MP3 export is supported.');
         if (!options.output) throw new Error('An output directory is required.');
+        if (options.onConflict !== undefined && !['error', 'unique', 'overwrite'].includes(options.onConflict)) {
+            throw new RangeError('Invalid file conflict policy.');
+        }
         if (options.maxBytes !== undefined && (!Number.isSafeInteger(options.maxBytes) || options.maxBytes < 1)) {
             throw new RangeError('Invalid size limit.');
         }

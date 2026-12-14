@@ -1,13 +1,14 @@
 import { spawn } from 'node:child_process';
-import { PassThrough } from 'node:stream';
+import { PassThrough, type Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 
-const input = ['-v', 'error', '-protocol_whitelist', 'file', '-format_whitelist',
+const input = (protocol = 'file') => ['-v', 'error', '-protocol_whitelist', protocol, '-format_whitelist',
     'aac,aiff,asf,flac,matroska,webm,mov,mp3,ogg,wav'];
 
 export async function encodeMP3(filename: string, output: string, bitrate: number, maxBytes: number, signal: AbortSignal) {
     signal.throwIfAborted();
     const child = spawn('ffmpeg', [
-        '-nostdin', '-n', ...input, '-i', filename, '-map', '0:a:0', '-map_metadata', '-1',
+        '-nostdin', '-n', ...input(), '-i', filename, '-map', '0:a:0', '-map_metadata', '-1',
         '-c:a', 'libmp3lame', '-b:a', bitrate + 'k', '-id3v2_version', '4',
         '-fs', String(maxBytes + 1), '-f', 'mp3', output
     ], { windowsHide: true, signal, stdio: ['ignore', 'ignore', 'pipe'] });
@@ -27,7 +28,7 @@ export async function encodeMP3(filename: string, output: string, bitrate: numbe
 
 export async function getDuration(filename: string, signal?: AbortSignal) {
     const probe = spawn('ffprobe', [
-        ...input, '-select_streams', 'a:0', '-show_entries', 'stream=index:format=duration',
+        ...input(), '-select_streams', 'a:0', '-show_entries', 'stream=index:format=duration',
         '-of', 'json', '-i', filename
     ], { windowsHide: true, signal, timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] });
 
@@ -44,19 +45,25 @@ export async function getDuration(filename: string, signal?: AbortSignal) {
     return Number.isFinite(seconds) ? Math.round(seconds * 1000) : undefined;
 }
 
-export function decode(filename: string, seconds = 0) {
+export function decode(source: string | Readable, seconds = 0) {
+    const seek = ['-ss', String(seconds)];
+    const args = typeof source === 'string'
+        ? [...input(), ...seek, '-i', source]
+        : [...input('pipe'), '-i', 'pipe:0', ...seek];
     const child = spawn('ffmpeg', [
-        '-nostdin', ...input, '-ss', String(seconds), '-i', filename,
-        '-map', '0:a:0', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'
-    ], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        '-nostdin', ...args, '-map', '0:a:0', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'
+    ], { windowsHide: true, stdio: 'pipe' });
 
     const stream = new PassThrough();
+    if (typeof source === 'string') child.stdin.end();
+    else pipeline(source, child.stdin).catch(error => stream.destroy(error));
     let message = '';
     child.stderr.setEncoding('utf8').on('data', chunk => message = (message + chunk).slice(-1024));
     child.stdout.pipe(stream, { end: false });
     child.stdout.on('error', error => stream.destroy(error));
     child.once('error', error => stream.destroy(error));
     stream.once('close', () => {
+        if (typeof source !== 'string') source.destroy();
         if (child.exitCode === null && !child.killed) child.kill();
     });
 

@@ -1,4 +1,5 @@
 import type { Track } from './Track';
+import { AudioUnavailableError } from './providers/types';
 
 function normalize(value = '') {
     return value.normalize('NFKD').toLowerCase().replace(/\p{M}/gu, '')
@@ -43,8 +44,8 @@ export class Matcher {
 
     static match(track: Track, candidates: Track[]) {
         const [first, second] = this.rank(track, candidates);
-        if (!first || first.score < 90 || first.score === second?.score) {
-            throw new Error('No unambiguous audio match for "' + track.title + '".');
+        if (!first || first.score < 90 || (second && first.score - second.score < 10)) {
+            throw new AudioUnavailableError('No unambiguous audio match for "' + track.title + '".');
         }
         return first.track;
     }

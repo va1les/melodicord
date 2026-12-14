@@ -4,11 +4,12 @@ const { EventEmitter, once } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
 const { execFileSync } = require('node:child_process');
 const { createReadStream } = require('node:fs');
-const { mkdtemp, rm, stat } = require('node:fs/promises');
+const { mkdtemp, readdir, rm, stat } = require('node:fs/promises');
+const { Readable } = require('node:stream');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { Player } = require('melodicord/discord');
-const { Track } = require('melodicord');
+const { Track, AudioUnavailableError } = require('melodicord');
 const { AudioPlayerStatus, entersState } = require('@discordjs/voice');
 
 function connect(player, id = 'guild') {
@@ -133,6 +134,41 @@ test('playlists prepare one track, shuffle only upcoming entries and cancel stal
     await single;
     assert.equal(queue.currentResource, null);
     assert.equal(errors.length, 1);
+});
+
+test('stream-only playback falls back on a miss, reopens on seek and never creates a cache file', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'melodicord-pipe-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const input = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=4', '-f', 'wav', 'pipe:1']);
+    let opens = 0;
+    const player = new Player(new EventEmitter(), {
+        downloadDir: dir,
+        audioProviders: [
+            { async resolve() {
+                return { source: 'old', id: '1', streamOnly: true, async open() { throw new AudioUnavailableError(); } };
+            } },
+            { async resolve() {
+                return { source: 'radio', id: '2', streamOnly: true, async open() {
+                    opens++;
+                    return Readable.from([input]);
+                } };
+            } }
+        ]
+    });
+    t.after(() => player.destroy());
+    const queue = connect(player);
+    const errors = [];
+    player.on('playbackError', (_, error) => errors.push(error));
+    await queue.play(new Track({ title: 'Test', from: 'test', milliseconds: 4000 }));
+    await entersState(queue.player, AudioPlayerStatus.Playing, 3000);
+    assert.equal(queue.current().audio.source, 'radio');
+    assert.equal(queue.current().filename, undefined);
+    assert.deepEqual(await readdir(dir), []);
+    await queue.seek(1);
+    await entersState(queue.player, AudioPlayerStatus.Playing, 3000);
+    assert.equal(opens, 2);
+    await queue.stop();
+    assert.deepEqual(errors, []);
 });
 
 test('a stream stays cached until the last queue releases it', async t => {

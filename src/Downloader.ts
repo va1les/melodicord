@@ -20,6 +20,7 @@ export interface DownloadOptions {
     metadata?: boolean;
     cover?: boolean | string | Buffer;
     requireCover?: boolean;
+    onConflict?: 'error' | 'unique' | 'overwrite';
 }
 
 function outputName(track: Track) {
@@ -27,6 +28,34 @@ function outputName(track: Track) {
         .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim().replace(/^\.+/, '');
     const safe = Array.from(name).slice(0, 60).join('').replace(/[. ]+$/, '') || randomUUID();
     return /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(safe) ? '_' + safe : safe;
+}
+
+async function saveExport(temporary: string, original: string, base: string,
+    policy: DownloadOptions['onConflict'], signal: AbortSignal) {
+    const target = base + '.mp3';
+    if (policy === 'overwrite') {
+        const existing = await stat(target, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== 'ENOENT') throw error;
+        });
+        if (existing) {
+            const source = await stat(original, { bigint: true });
+            if (existing.dev === source.dev && existing.ino === source.ino) throw new Error('Cannot overwrite the audio source.');
+        }
+        signal.throwIfAborted();
+        await rename(temporary, target);
+        return target;
+    }
+
+    for (let count = 1; ; count++) {
+        signal.throwIfAborted();
+        const path = count === 1 ? target : base + ' (' + count + ').mp3';
+        try {
+            await link(temporary, path);
+            return path;
+        } catch (error) {
+            if (policy !== 'unique' || (error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
+    }
 }
 
 export interface AudioFile {
@@ -52,7 +81,7 @@ export class Downloader {
         const { maxBytes = 100 * 1024 * 1024, bitrate = 192 } = options;
         const output = resolve(options.output);
         const temporary = join(output, '.' + randomUUID() + '.mp3');
-        const path = join(output, outputName(track) + '.mp3');
+        const base = join(output, outputName(track));
         const tags: MetadataOptions = options.metadata === false ? {} : {
             title: track.title, artist: track.artists.length ? track.artists.map(artist => artist.name) : undefined,
             album: track.album, albumArtist: track.albumArtist, releaseDate: track.releaseDate,
@@ -87,8 +116,7 @@ export class Downloader {
             }
             const { size } = await stat(temporary);
             if (!size || size > maxBytes) throw new Error('Invalid MP3 size or size limit exceeded.');
-            signal.throwIfAborted();
-            await link(temporary, path);
+            const path = await saveExport(temporary, file.filename, base, options.onConflict, signal);
             return { path, size, bitrate, format: 'mp3' as const, audio: track.audio, coverError };
         } finally {
             await rm(temporary, { force: true });
@@ -106,6 +134,7 @@ export class Downloader {
             return { filename, async release() {} };
         }
 
+        if (audio.streamOnly) throw new Error('Streaming-only audio cannot be saved.');
         const key = JSON.stringify([audio.source, audio.id, purpose, maxBytes]);
         let download = this.downloads.get(key);
         if (!download) {

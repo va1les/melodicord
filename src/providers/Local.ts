@@ -27,12 +27,13 @@ export class Local implements MetadataProvider, AudioProvider {
         return filename;
     }
 
-    async search(query: string, { signal, limit = 10, providers }: SearchOptions = {}) {
+    async search(query: string, { signal, limit = 10, providers, mode }: SearchOptions = {}) {
         if (/\.(aac|aiff?|flac|m4a|mp3|ogg|opus|wav|webm|wma)$/i.test(query)) {
             return [await this.track(query, signal)];
         }
-        if (providers !== 'local' && !(Array.isArray(providers) && providers.includes('local'))) return [];
+        if (mode !== 'all' && providers !== 'local' && !(Array.isArray(providers) && providers.includes('local'))) return [];
 
+        if (/^(https?:\/\/|spotify:|isrc:|jamendo:)/i.test(query)) return [];
         const terms = query.toLowerCase().split(/\s+-\s+/);
         const matches: Track[] = [];
         for (const entry of await readdir(this.directory, { withFileTypes: true })) {
@@ -55,12 +56,16 @@ export class Local implements MetadataProvider, AudioProvider {
             artists: tags?.artists?.map(name => ({ name })), album: tags?.album, albumArtist: tags?.albumArtist,
             trackNumber: tags?.trackNumber, discNumber: tags?.discNumber, genres: tags?.genres,
             releaseDate: tags?.releaseDate ?? tags?.year?.toString(), isrc: tags?.isrc,
-            audio: { source: 'local', id: query }
+            playbackAvailable: true, audio: { source: 'local', id: query }
         });
     }
 
     async resolve(track: Track) {
         if (track.audio?.source !== 'local') return;
-        return { ...track.audio, filename: await this.file(track.audio.id) };
+        try {
+            return { ...track.audio, filename: await this.file(track.audio.id) };
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
     }
 }

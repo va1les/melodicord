@@ -6,6 +6,7 @@ import type { VoiceChannel } from './discord';
 import { decode } from './audio/FFmpeg';
 import type { AudioFile } from './Downloader';
 import type { Player } from './Player';
+import type { Readable } from 'node:stream';
 import type { SearchOptions } from './providers/types';
 import { Track } from './Track';
 
@@ -26,7 +27,7 @@ export class Queue {
     voiceChannel: VoiceChannel | null = null;
     currentResource: AudioResource | null = null;
     private items: Track[] = [];
-    private file?: AudioFile;
+    private source?: AudioFile | Readable;
     private preparing?: AbortController;
     private callbacks = new WeakMap<Track, NonNullable<PlayOptions['onTrackDownloadStart']>>();
     private decoder?: ReturnType<typeof decode>;
@@ -155,24 +156,28 @@ export class Queue {
         return { source, addedTracks: tracks, added_tracks: tracks };
     }
 
-    private async playNext(rejectOnError = false) {
+    private async playNext(rejectOnError = false, seek?: number) {
         if (this.destroyed || this.currentResource || this.preparing) return;
         const track = this.current();
         if (!track) return this.finish();
         const operation = new AbortController();
         this.preparing = operation;
-        this.started = false;
+        if (seek === undefined) this.started = false;
         try {
-            if (!this.file) {
+            if (!this.source) {
                 await this.callbacks.get(track)?.(track);
                 operation.signal.throwIfAborted();
-                const file = await this.playerInstance.core.getAudio(track, operation.signal);
-                if (operation.signal.aborted) return await file.release();
-                this.file = file;
-                track.filename = file.filename;
+                const source = await this.playerInstance.core.getPlayback(track, operation.signal);
+                if (operation.signal.aborted) {
+                    if ('filename' in source) await source.release();
+                    else source.destroy();
+                    return;
+                }
+                this.source = source;
+                if ('filename' in source) track.filename = source.filename;
             }
             this.preparing = undefined;
-            this.start(track, 0);
+            this.start(track, seek ?? 0);
         } catch (error) {
             if (operation.signal.aborted) return;
             this.preparing = undefined;
@@ -183,7 +188,8 @@ export class Queue {
     }
 
     private start(track: Track, seconds: number) {
-        const decoder = decode(this.file!.filename, seconds);
+        const source = this.source!;
+        const decoder = decode('filename' in source ? source.filename : source, seconds);
         this.decoder = decoder;
         decoder.stream.on('error', error => {
             if (this.decoder === decoder && this.currentResource) this.fail(this.currentResource, error);
@@ -215,15 +221,19 @@ export class Queue {
         this.currentResource = null;
         this.player.stop(true);
         decoder?.stream.destroy();
+        if (this.source && !('filename' in this.source)) {
+            this.source.destroy();
+            this.source = undefined;
+        }
         return decoder?.closed;
     }
 
     private async release(closed?: Promise<void>) {
-        const file = this.file;
-        this.file = undefined;
+        const source = this.source;
+        this.source = undefined;
         try {
             await closed;
-            await file?.release();
+            if (source && 'filename' in source) await source.release();
         } catch (error) {
             this.playerInstance.emit('playbackError', this, error);
         }
@@ -318,7 +328,7 @@ export class Queue {
         }
 
         const closed = this.stopResource();
-        this.start(track, seconds);
+        await this.playNext(true, seconds);
         await closed;
     }
 

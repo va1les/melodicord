@@ -7,7 +7,7 @@ const { once } = require('node:events');
 const { mkdtemp, readdir, readFile, rm } = require('node:fs/promises');
 const { join, dirname } = require('node:path');
 const { tmpdir } = require('node:os');
-const { Track, Matcher, Melodicord, MusicBrainz } = require('melodicord');
+const { Track, Matcher, Melodicord, MusicBrainz, AudioUnavailableError } = require('melodicord');
 
 test('search preserves fallback order, reports partial errors and keeps playlist repetitions', async () => {
     const track = { id: 'song', title: 'Title', isrc: 'GBABC1234567' };
@@ -36,6 +36,32 @@ test('search preserves fallback order, reports partial errors and keeps playlist
     assert.deepEqual(album.map(item => item.from), ['album', 'album']);
 });
 
+test('audio providers skip only misses, including a failed open, and preserve access and network errors', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'melodicord-fallback-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const track = new Track({ from: 'test', title: 'Title' });
+    let failure = new AudioUnavailableError('Missing recording');
+    const music = new Melodicord({
+        downloadDir: dir,
+        audioProviders: [
+            { async resolve() {} },
+            { async resolve() { throw failure; } },
+            { async resolve() {
+                return { source: 'stale', id: '1', async open() { throw new AudioUnavailableError('Gone'); } };
+            } },
+            { async resolve() { return { source: 'library', id: '2', filename: __filename }; } }
+        ]
+    });
+    const file = await music.getAudio(track);
+    assert.equal(file.filename, __filename);
+    assert.equal(track.audio.source, 'library');
+    await file.release();
+    assert.deepEqual(await readdir(dir), []);
+    for (failure of [new Error('HTTP 401'), new Error('HTTP 403'), new Error('HTTP 429'), new TypeError('fetch failed')]) {
+        await assert.rejects(music.getAudio(track), error => error === failure);
+    }
+});
+
 test('matching rejects alternate versions, title-only and ambiguous results', () => {
     const original = new Track({ from: 'library', title: 'Été!', artists: [{ name: 'Пилот' }], milliseconds: 180000 });
     const good = new Track({ ...original, from: 'remote', title: 'ete', milliseconds: 181000 });
@@ -45,6 +71,10 @@ test('matching rejects alternate versions, title-only and ambiguous results', ()
     assert.equal(Matcher.match(original, [...variants, good]), good);
     assert.throws(() => Matcher.match(original, variants), /match/);
     assert.throws(() => Matcher.match(original, [good, new Track(good)]), /match/);
+    const album = new Track({ ...original, album: 'Sun' });
+    const leader = new Track({ ...good, album: 'Sun' });
+    assert.deepEqual(Matcher.rank(album, [good, leader]).map(item => item.score), [95, 90]);
+    assert.throws(() => Matcher.match(album, [leader, good]), AudioUnavailableError);
     const sameCode = new Track({ ...good, isrc: 'GBABC1234567', milliseconds: undefined });
     assert.equal(Matcher.score(new Track({ ...original, isrc: sameCode.isrc }), sameCode), 100);
 });
@@ -81,7 +111,11 @@ test('Jamendo checks permission before opening audio and separates playback from
         Response.json({ headers: { status: 'success' }, results: [item] }));
     const [denied] = await music.search('Title');
     await assert.rejects(music.download(denied, { output: tmpdir() }), /does not allow/);
+    await assert.rejects(music.getAudio(denied), /does not allow/);
     assert.equal(api.mock.callCount(), 1);
+    const stream = await music.resolveAudio(denied, 'playback');
+    assert.equal(stream.streamOnly, true);
+    await assert.rejects(music.downloader.downloadTrack(stream), /Streaming-only/);
     item.audiodownload_allowed = true;
     const [allowed] = await music.search('Title');
     const audio = await music.resolveAudio(allowed, 'export');
@@ -165,6 +199,23 @@ test('MP3 export preserves the original, tags, cover and permanent file, even ac
     assert.equal((await readdir(output)).length, 1);
     assert.deepEqual(await readFile(file.path), saved);
     assert.deepEqual(await readFile(original), input);
+    const combined = new Melodicord({
+        localDir: output,
+        metadataProviders: [{ name: 'catalog', async search() { return [{ from: 'catalog', title: 'Весна' }]; } }]
+    });
+    const found = await combined.search('Свет - Весна', { mode: 'all' });
+    assert.deepEqual(found.map(item => item.from), ['catalog', 'local']);
+    assert.equal(found[1].playbackAvailable, true);
+
+    const copies = await Promise.all([1, 2].map(() => music.download(track, { ...options, onConflict: 'unique' })));
+    assert.deepEqual(new Set(copies.map(item => item.path)), new Set([' (2).mp3', ' (3).mp3']
+        .map(suffix => file.path.slice(0, -4) + suffix)));
+    assert.deepEqual(await readFile(file.path), saved);
+    await assert.rejects(music.download(track, { ...options, onConflict: 'overwrite', cover: Buffer.alloc(1) }), /JPEG/);
+    assert.deepEqual(await readFile(file.path), saved);
+    const replaced = await music.download(track, { ...options, onConflict: 'overwrite' });
+    assert.equal(replaced.path, file.path);
+    assert.equal((await music.metadata.read(file.path)).title, track.title);
     await music.metadata.write(file.path, { artist: 'Луна' });
     assert.deepEqual((await music.metadata.read(file.path)).artists, ['Луна']);
     await music.metadata.remove(file.path);
@@ -175,5 +226,7 @@ test('MP3 export preserves the original, tags, cover and permanent file, even ac
     const without = await local.download(wav, { output, cover: join(dir, 'missing.png') });
     assert.ok(without.coverError);
     assert.equal((await local.metadata.read(without.path)).title, 'source');
+    const [same] = await combined.search('source.mp3', { providers: 'local' });
+    await assert.rejects(combined.download(same, { output, onConflict: 'overwrite' }), /audio source/);
     assert.deepEqual(await readFile(original), input);
 });

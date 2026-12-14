@@ -7,7 +7,8 @@ export { Jamendo } from './providers/Jamendo';
 export { Track, type TrackOptions, type TrackAuthor, type PlaylistInfo } from './Track';
 export { Spotify, Spotify as MelodicordSpotifyClient, SpotifyError, type SpotifyClientOptions } from './providers/Spotify';
 export { Local } from './providers/Local';
-export type { AudioProvider, AudioSource, AudioStream, MetadataProvider, SearchOptions } from './providers/types';
+export { AudioUnavailableError } from './providers/types';
+export type { AudioProvider, AudioPurpose, AudioSource, AudioStream, MetadataProvider, SearchOptions } from './providers/types';
 
 // Keep the original CommonJS import without pulling Discord into the core declarations.
 Object.defineProperty(exports, 'Player', { get: () => require('./discord').Player });

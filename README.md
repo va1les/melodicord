@@ -6,6 +6,17 @@ Melodicord searches music catalogs, matches recordings, exports MP3 files and ed
 
 This README describes the source checkout. The changes are unreleased. To build and test locally, use Node.js 24 LTS (minimum 22.12) and npm.
 
+**Windows PowerShell:** use `npm.cmd` for every npm command if PowerShell blocks `npm.ps1`. The Windows launcher works without changing your execution policy.
+
+```powershell
+npm.cmd ci
+npm.cmd run typecheck
+npm.cmd test
+npm.cmd pack
+```
+
+On macOS, Linux or in Windows Command Prompt:
+
 ```sh
 npm ci
 npm run typecheck
@@ -19,7 +30,14 @@ Put [FFmpeg](https://ffmpeg.org/download.html) with libmp3lame and `ffprobe` on 
 
 ## Console demo
 
-From the repository root, install dependencies once with `npm ci`, then run `npm run demo`. The command builds the package and starts [examples/search.mjs](examples/search.mjs). No `.env` or credentials are needed to try MusicBrainz:
+In **Windows PowerShell**, open the repository root and run:
+
+```powershell
+npm.cmd ci
+npm.cmd run demo
+```
+
+Run `ci` on first setup or when the lockfile changes. On macOS, Linux or in Command Prompt, use `npm ci` and `npm run demo` instead. The demo builds the package and starts [examples/search.mjs](examples/search.mjs). No `.env` or credentials are needed to try MusicBrainz:
 
 1. Enter `musicbrainz: isrc:QMNYZ1200002` to find Kimiko Ishizaka's *Goldberg Variations, Variatio 1*. MusicBrainz supplies metadata, not audio.
 2. For an offline audio test, put an MP3 you can use in `./music`, enter its relative filename, choose `1` and confirm with `y`. The export appears in `./downloads`; the original is kept. This step requires `ffmpeg` and `ffprobe` on PATH.
@@ -46,7 +64,7 @@ try {
 }
 ```
 
-To hear a file without Discord, run `npm run build` and then `node examples/local.mjs "./music/live/session.flac"` from the checkout.
+To hear a file without Discord, run `npm run build` (`npm.cmd run build` in PowerShell) and then `node examples/local.mjs "./music/live/session.flac"` from the checkout.
 
 - `localDir` enables lookup by relative filename. Use a dedicated directory containing audio you can share. Absolute paths, traversal and links outside it are rejected. Supported extensions include MP3, FLAC, WAV, M4A, AAC, Ogg, Opus, AIFF, WebM and WMA. MP3s use ID3 metadata when available. Other titles come from filenames.
 - `getAudio(track, signal?)` returns a filename and an idempotent async `release()`. The caller owns local files. Only file-capable sources are cached under `downloadDir` (default `melodicord` in the OS temp directory) until the last user releases them. Queues release their own files. `getPlayback(track, signal)` returns either a releasable file or a Node readable for streaming-only sources; consume or destroy that stream instead of saving it.
@@ -152,6 +170,8 @@ Install the optional peers in your bot project. [Discord Voice](https://discord.
 ```sh
 npm install discord.js@^14.28.1 @discordjs/voice@^0.19.2 opusscript@0.0.8
 ```
+
+In PowerShell use `npm.cmd install` with the same arguments.
 
 Use a client with the Guilds and GuildVoiceStates intents and a bot with Connect and Speak permissions. In a CommonJS bot with an existing client and a voice channel:
 

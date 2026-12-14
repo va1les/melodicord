@@ -4,6 +4,27 @@ import { PassThrough } from 'node:stream';
 const input = ['-v', 'error', '-protocol_whitelist', 'file', '-format_whitelist',
     'aac,aiff,asf,flac,matroska,webm,mov,mp3,ogg,wav'];
 
+export async function encodeMP3(filename: string, output: string, bitrate: number, maxBytes: number, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const child = spawn('ffmpeg', [
+        '-nostdin', '-n', ...input, '-i', filename, '-map', '0:a:0', '-map_metadata', '-1',
+        '-c:a', 'libmp3lame', '-b:a', bitrate + 'k', '-id3v2_version', '4',
+        '-fs', String(maxBytes + 1), '-f', 'mp3', output
+    ], { windowsHide: true, signal, stdio: ['ignore', 'ignore', 'pipe'] });
+
+    let message = '';
+    let failure: Error | undefined;
+    child.stderr.setEncoding('utf8').on('data', chunk => message = (message + chunk).slice(-1024));
+    await new Promise<void>((resolve, reject) => {
+        child.on('error', error => failure = error);
+        child.once('close', code => {
+            if (signal.aborted) reject(signal.reason);
+            else if (failure || code !== 0) reject(failure ?? new Error(message.trim() || 'MP3 conversion failed.'));
+            else resolve();
+        });
+    });
+}
+
 export async function getDuration(filename: string, signal?: AbortSignal) {
     const probe = spawn('ffprobe', [
         ...input, '-select_streams', 'a:0', '-show_entries', 'stream=index:format=duration',

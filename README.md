@@ -1,6 +1,6 @@
 # Melodicord
 
-Melodicord searches music metadata, opens local audio and plays tracks in Discord voice channels. The core works without Discord.
+Melodicord searches music catalogs, matches recordings, exports MP3 files and edits ID3 tags. Discord playback is optional.
 
 ## Installation
 
@@ -13,9 +13,15 @@ npm test
 npm pack
 ```
 
-Install the resulting archive in your application with `npm install /path/to/melodicord-1.0.3.tgz`. The core has no required npm runtime dependencies. TypeScript applications need Node types, for example `npm install -D @types/node@24`.
+Install the resulting archive in your application with `npm install /path/to/melodicord-1.0.3.tgz`. The version stays at 1.0.3 until release. The core uses `music-metadata` and `ipaddr.js`. TypeScript applications need Node types, for example `npm install -D @types/node@24`.
 
-Install [FFmpeg](https://ffmpeg.org/download.html) on your PATH for audio. Local lookup uses `ffprobe`, Discord playback uses `ffmpeg` and the manual example uses `ffplay`. Tests use real FFmpeg and ffprobe with generated audio. Spotify lookup alone needs none of these binaries.
+Put [FFmpeg](https://ffmpeg.org/download.html) with libmp3lame and `ffprobe` on PATH for audio, cover verification and tests. The standalone playback example also needs `ffplay`. Online metadata search needs none of these binaries.
+
+## Console demo
+
+Run `npm run demo` in the checkout. The command builds the package and starts [examples/search.mjs](examples/search.mjs). Copy [.env.example](.env.example) to `.env` to configure the optional keys, public contact, music directory and output directory.
+
+Enter an artist, title or `Artist - Title` to search online. MusicBrainz works without credentials. Jamendo needs `JAMENDO_CLIENT_ID`. Spotify needs both client credentials. To try it offline, put MP3s in `./music` and enter `local: Artist` or a relative filename. Select a number, review the available source and license, then enter `y` to export. The demo reads the saved tags back. Enter 0 to search again or an empty query to exit.
 
 ## Core
 
@@ -36,11 +42,67 @@ try {
 
 To hear a file without Discord, run `npm run build` and then `node examples/local.mjs "./music/live/session.flac"` from the checkout.
 
-- `search(query, { limit, market, signal })` returns the first provider's non-empty `Track[]`. Provider errors propagate.
-- `localDir` enables lookup by relative filename. Use a dedicated directory containing audio you can share. Absolute paths, traversal and links outside it are rejected. Supported extensions include MP3, FLAC, WAV, M4A, AAC, Ogg, Opus, AIFF, WebM and WMA. Local titles come from filenames.
+- `localDir` enables lookup by relative filename. Use a dedicated directory containing audio you can share. Absolute paths, traversal and links outside it are rejected. Supported extensions include MP3, FLAC, WAV, M4A, AAC, Ogg, Opus, AIFF, WebM and WMA. MP3s use ID3 metadata when available. Other titles come from filenames.
 - `getAudio(track, signal?)` returns a filename and an idempotent async `release()`. The caller owns local files. Streams are cached under `downloadDir` (default `melodicord` in the OS temp directory) until the last user releases them. Queues release their own files.
-- Core events are `search(query, tracks)` and `audioReady(track, filename)`.
-- Each track has `title`, `artists` and a metadata source `from`. When available, it also carries `id`, `album`, `milliseconds`, formatted `duration`, `releaseDate`, `thumbnail`, `isrc`, `url`, `playlist` and `audio` with its own source and ID.
+- Core events are `search(query, tracks)`, `providerError(name, error)` and `audioReady(track, filename)`.
+- Tracks have a `title`, `artists`, metadata source `from` and provider `ids`. Optional fields include `id`, `mbid`, `releaseMbid`, `album`, `albumArtist`, `trackNumber`, `discNumber`, `milliseconds`, `duration`, `releaseDate`, `genres`, `version`, `thumbnail`, `isrc`, `url`, `license`, `downloadAllowed`, `playlist` and the resolved `audio` source.
+
+## Search and matching
+
+```js
+import { Melodicord } from 'melodicord';
+
+const music = new Melodicord({
+    musicBrainz: { appName: 'MyMusicApp', version: '1.0', contact: 'https://example.org/contact' },
+    jamendo: { clientId: process.env.JAMENDO_CLIENT_ID }
+});
+
+const tracks = await music.search('Artist - Title', {
+    providers: ['musicbrainz', 'jamendo'], limit: 10, deduplicate: true
+});
+for (const { provider, error } of tracks.errors) console.warn(provider, error.message);
+for (const track of tracks) console.log(track.title, track.from, track.url);
+```
+
+By default, search tries providers in order until one returns results. Select a single source with `providers: 'spotify'`, an ordered set with an array, or every configured source with `mode: 'all'`. Arrays default to all selected providers. Set `mode: 'first'` to use fallback order. Explicitly selecting `local` enables text search of MP3 tags and filenames directly under `localDir`.
+
+Combined text results alternate between providers up to `limit`, respecting each provider's page size. Duplicate ISRCs or source IDs are filtered by default. Album and playlist queries return a separate ordered collection, including repetitions, without the text limit. First-mode errors propagate. Combined search exposes partial failures in `tracks.errors` and rejects if failures leave no results. Pass `signal` to cancel.
+
+### MusicBrainz
+
+Use your application's name, version and public URL or email in the User-Agent. Each client serializes requests at [one per second](https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting). Reuse it across requests. Search accepts text, `isrc:GBAHT1600302`, a recording MBID, or a recording or release URL. `music.musicBrainz.getRecording(mbid)` returns one track and `getRelease(mbid)` returns album tracks with disc and track positions. If several releases exist, no particular album or cover is assumed. [MusicBrainz API](https://musicbrainz.org/doc/MusicBrainz_API)
+
+### Jamendo
+
+Search using text, a Jamendo track URL or `jamendo:12345`. `music.resolveAudio(track, 'playback')` checks the playback source. Use `'export'` to check the download source. For recordings from other catalogs, `music.candidates(track, 'jamendo')` returns ranked candidates. `Matcher.rank(track, candidates)` and `Matcher.match(track, candidates)` also work offline.
+
+Matching compares ISRC, normalized title, primary artist, duration, album and version. Automatic selection needs a unique score of at least 90 out of 100. Incompatible versions, weak matches and tied leaders prevent automatic selection. The matching score is a heuristic.
+
+Jamendo exposes separate [stream and download URLs](https://developer.jamendo.com/v3.0/tracks). Both Melodicord operations store a file, so both require explicit `audiodownload_allowed` permission. A [download permission](https://developer.jamendo.com/v3.0/tracks/file) does not grant redistribution rights. Check the actual audio source's license and attribution requirements before use.
+
+## MP3 export and tags
+
+```js
+const saved = await music.download(track, {
+    output: './downloads', format: 'mp3', bitrate: 320, metadata: true, cover: true
+});
+console.log(saved.path, saved.size, saved.audio, saved.coverError);
+
+await music.metadata.write(saved.path, {
+    title: 'Весна', artist: ['Свет', 'Étoile'], year: 2026,
+    album: 'Небо', trackNumber: 1, cover: './cover.jpg'
+});
+console.log(await music.metadata.read(saved.path));
+// To clear ID3 tags explicitly, use await music.metadata.remove(saved.path).
+```
+
+`download` converts audio to a permanent MP3. The default bitrate is 192 kbps. A higher target bitrate cannot restore lost detail. The output directory must support hard links. Existing files are preserved and duplicate names fail with `EEXIST`. Temporary inputs are released automatically. Set `timeout` in milliseconds (default 120000), `maxBytes` for input and output (default 100 MiB) or pass an AbortSignal as `signal`.
+
+Metadata defaults to enabled and covers to disabled. The same `Metadata` module reads and patches ID3 tags including album artist, release date, disc number, genre and ISRC. Use `releaseDate` for a full date, `genre` or `artist` for one or more strings. Legacy ID3v2.2/2.3 writes migrate readable common fields to ID3v2.4. Unrecognized legacy frames may not survive migration.
+
+`cover: true` uses a specific [Cover Art Archive release](https://musicbrainz.org/doc/Cover_Art_Archive/API), an embedded local cover or an approved thumbnail. You can also supply a file path, Buffer or approved HTTPS URL. JPEG and PNG covers are limited to 5 MiB. Missing covers return `coverError` unless `requireCover: true` is set. Use only artwork you have permission to embed. Spotify thumbnails are excluded from automatic embedding.
+
+The built-in media client checks hosts, resolved public IPs and redirects. Jamendo audio is restricted to Jamendo hosts. To allow other trusted cover domains, pass `coverHosts: ['images.example.org']` to the constructor. Treat local paths, custom providers and configuration as trusted application input.
 
 ### Spotify
 
@@ -63,14 +125,14 @@ Keep [client credentials](https://developer.spotify.com/personal/documentation/w
 
 Access depends on the app's [API tier and playlist permissions](https://developer.spotify.com/personal/documentation/web-api/references/changes/december-2026). Artist top tracks and user authorization are unsupported. HTTP failures raise `SpotifyError` with `status` and optional `retryAfter` in seconds. A 401 triggers one token refresh. Short [rate limits](https://developer.spotify.com/personal/documentation/web-api/concepts/rate-limits-personal) with Retry-After up to 30 seconds are retried once. Quota errors propagate immediately.
 
-Spotify provides metadata only. Playing a Spotify result requires a separate authorized audio source. There is no automatic matching or YouTube extraction.
+Spotify provides metadata only. Playing a Spotify result requires a separate authorized audio source. There is no YouTube extraction.
 
 ### Providers
 
 Pass custom providers in `metadataProviders` and `audioProviders` to either constructor. They run in array order before built-ins. An empty array of results or an undefined audio source lets the next provider try.
 
-- `MetadataProvider.search(query, options)` returns a promise of `TrackOptions[]`.
-- `AudioProvider.resolve(track, signal?)` returns a promise of `{ source, id, filename }`, `{ source, id, open }` or `undefined`. Use stable IDs within each source. `open(signal)` returns a promise of a Node readable stream and should respect cancellation. Only return files and streams you have permission to play.
+- `MetadataProvider.search(query, options)` returns a promise of `TrackOptions[]`. Specify `name` for explicit selection.
+- `AudioProvider.resolve(track, signal?, purpose?)` returns a promise of `{ source, id, filename }`, `{ source, id, open }` or `undefined`. Check permission for the requested purpose. Use stable IDs within each source. `open(signal)` returns a promise of a Node readable stream and should respect cancellation. Custom providers must enforce their own network policy.
 
 ## Discord
 
@@ -109,13 +171,15 @@ Call `await play(channel, 'live/session.flac')` in your command handler and catc
 | --- | --- |
 | `player.search()`, `player.core` | Search with the same options as the core or access the core directly. |
 | `player.createQueue(guildId, { data })`, `getQueue(guildId)`, `deleteQueue(guildId)` | Create or reuse a queue, look it up, or stop it. A missing lookup returns null. |
-| `queue.play(queryOrTrack, { requestedBy, onTrackDownloadStart })` | Enqueue tracks in call order. Resolves to `{ source, addedTracks, added_tracks }`. Options are optional. |
+| `queue.play(queryOrTrack, { search, requestedBy, onTrackDownloadStart })` | Queue the first text result, an explicit track or a whole collection. Pass core search options in `search`. Resolves to `{ source, addedTracks, added_tracks }`. |
 | `current()`, `size()`, `isEmpty()`, `tracks` | Inspect the queue. Read `track.positionMs` or `track.getCurrentDuration()` for playback position. |
 | `skip()`, `skipTo(index)`, `remove(index)`, `shuffle()` | Skip the current track or edit upcoming tracks. Index 0 is current, index 1 is next. |
 | `setPaused(boolean)`, `setPause(boolean)`, `seek(seconds)` | Pause, resume or seek within a known duration. Seeking preserves pause. |
 | `setVolume(value)`, `setRepeatMode(mode)` | Volume ranges from 0 to 2. Repeat modes are 0 off, 1 current track and 2 queue. |
 | `clear()`, `stop()`, `leave()` | Clear cancels pending additions and playback. Stop and leave also disconnect and destroy the queue. |
 | `player.destroy()` | Stop every queue and detach the Discord listener. |
+
+The queue prepares only the current track. Unavailable playlist items emit `playbackError` and playback advances. Skipping, clearing or stopping cancels pending preparation.
 
 Player events include `songAdd`, `songStarted`, `songEnded` (queue, track), `playlistAdd` (queue, playlist with tracks), `playbackError` (queue, error), and `channelEmpty`, `clientDisconnect`, `queueEnd`, `queueDestroyed` (queue).
 

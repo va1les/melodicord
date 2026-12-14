@@ -6,6 +6,7 @@ import type { VoiceChannel } from './discord';
 import { decode } from './audio/FFmpeg';
 import type { AudioFile } from './Downloader';
 import type { Player } from './Player';
+import type { SearchOptions } from './providers/types';
 import { Track } from './Track';
 
 export interface QueueOptions {
@@ -14,6 +15,7 @@ export interface QueueOptions {
 
 export interface PlayOptions {
     requestedBy?: string;
+    search?: Omit<SearchOptions, 'signal'>;
     onTrackDownloadStart?: (track: Track) => void | Promise<void>;
 }
 
@@ -24,7 +26,9 @@ export class Queue {
     voiceChannel: VoiceChannel | null = null;
     currentResource: AudioResource | null = null;
     private items: Track[] = [];
-    private files = new Map<Track, AudioFile>();
+    private file?: AudioFile;
+    private preparing?: AbortController;
+    private callbacks = new WeakMap<Track, NonNullable<PlayOptions['onTrackDownloadStart']>>();
     private decoder?: ReturnType<typeof decode>;
     private controller = new AbortController();
     private additions = Promise.resolve();
@@ -122,56 +126,64 @@ export class Queue {
             if (this.ending) this.finish();
         });
         this.additions = result.then(() => {}, () => {});
-        return result;
+        return result.then(async added => {
+            if (added.addedTracks[0] === this.current()) await this.playNext(added.addedTracks.length === 1);
+            return added;
+        });
     }
 
     private async enqueue(query: string | Track, options: PlayOptions, signal: AbortSignal) {
         signal.throwIfAborted();
         if (!this.connection) throw new Error('Join a voice channel before playing.');
-        const tracks = typeof query === 'string'
-            ? await this.playerInstance.search(query, { signal }) : [new Track(query)];
-        if (!tracks.length) throw new Error('No tracks found.');
-
-        const files = new Map<Track, AudioFile>();
-        try {
-            for (const track of tracks) {
-                signal.throwIfAborted();
-                track.requestedBy = options.requestedBy ?? track.requestedBy;
-                await options.onTrackDownloadStart?.(track);
-                const file = await this.playerInstance.core.getAudio(track, signal);
-                files.set(track, file);
-                track.filename = file.filename;
-            }
-            signal.throwIfAborted();
-        } catch (error) {
-            await Promise.all(Array.from(files.values(), file => file.release()));
-            throw error;
-        }
+        const results = typeof query === 'string'
+            ? await this.playerInstance.search(query, { ...options.search, signal }) : [new Track(query)];
+        signal.throwIfAborted();
+        const first = results[0];
+        if (!first) throw new Error('No tracks found.');
+        const tracks = first.playlist ? results : [first];
 
         this.ending = false;
-        for (const [track, file] of files) {
-            this.files.set(track, file);
+        for (const track of tracks) {
+            track.requestedBy = options.requestedBy ?? track.requestedBy;
+            if (options.onTrackDownloadStart) this.callbacks.set(track, options.onTrackDownloadStart);
             this.items.push(track);
         }
 
-        const first = tracks[0]!;
         const source = first.playlist?.name ?? first.type;
         if (tracks.length === 1) this.playerInstance.emit('songAdd', this, first);
         else this.playerInstance.emit('playlistAdd', this, { type: 'playlist', ...first.playlist, tracks });
-        this.playNext();
         return { source, addedTracks: tracks, added_tracks: tracks };
     }
 
-    private playNext() {
-        if (this.destroyed || this.currentResource) return;
+    private async playNext(rejectOnError = false) {
+        if (this.destroyed || this.currentResource || this.preparing) return;
         const track = this.current();
         if (!track) return this.finish();
+        const operation = new AbortController();
+        this.preparing = operation;
         this.started = false;
-        this.start(track, 0);
+        try {
+            if (!this.file) {
+                await this.callbacks.get(track)?.(track);
+                operation.signal.throwIfAborted();
+                const file = await this.playerInstance.core.getAudio(track, operation.signal);
+                if (operation.signal.aborted) return await file.release();
+                this.file = file;
+                track.filename = file.filename;
+            }
+            this.preparing = undefined;
+            this.start(track, 0);
+        } catch (error) {
+            if (operation.signal.aborted) return;
+            this.preparing = undefined;
+            this.playerInstance.emit('playbackError', this, error);
+            if (!this.destroyed && track === this.current()) await this.advance('error');
+            if (rejectOnError) throw error;
+        }
     }
 
     private start(track: Track, seconds: number) {
-        const decoder = decode(this.files.get(track)!.filename, seconds);
+        const decoder = decode(this.file!.filename, seconds);
         this.decoder = decoder;
         decoder.stream.on('error', error => {
             if (this.decoder === decoder && this.currentResource) this.fail(this.currentResource, error);
@@ -206,9 +218,9 @@ export class Queue {
         return decoder?.closed;
     }
 
-    private async release(track: Track, closed?: Promise<void>) {
-        const file = this.files.get(track);
-        this.files.delete(track);
+    private async release(closed?: Promise<void>) {
+        const file = this.file;
+        this.file = undefined;
         try {
             await closed;
             await file?.release();
@@ -220,17 +232,20 @@ export class Queue {
     private advance(reason: 'end' | 'skip' | 'error') {
         const track = this.current();
         if (!track || this.destroyed) return;
+        this.preparing?.abort();
+        this.preparing = undefined;
         const closed = this.stopResource();
         this.pauseRequested = false;
         let cleanup: Promise<void> | undefined;
         if (reason !== 'end' || this.repeat !== 1) {
             this.items.shift();
             if (reason !== 'error' && this.repeat === 2) this.items.push(track);
-            else cleanup = this.release(track, closed);
+            track.filename = undefined;
+            cleanup = this.release(closed);
         }
 
-        this.playerInstance.emit('songEnded', this, track);
-        this.playNext();
+        if (this.started) this.playerInstance.emit('songEnded', this, track);
+        void this.playNext();
         return cleanup;
     }
 
@@ -255,15 +270,13 @@ export class Queue {
 
     remove(index: number) {
         this.validateIndex(index);
-        const track = this.items.splice(index, 1)[0]!;
-        void this.release(track);
-        return track;
+        return this.items.splice(index, 1)[0]!;
     }
 
     async skipTo(index: number) {
         this.validateIndex(index);
-        const skipped = this.items.splice(1, index - 1);
-        await Promise.all([this.skip(), ...skipped.map(track => this.release(track))]);
+        this.items.splice(1, index - 1);
+        await this.skip();
     }
 
     shuffle() {
@@ -311,12 +324,14 @@ export class Queue {
 
     async clear() {
         this.controller.abort();
+        this.preparing?.abort();
+        this.preparing = undefined;
         if (!this.destroyed) this.controller = new AbortController();
         this.ending = false;
         this.pauseRequested = false;
         const closed = this.stopResource();
-        const removed = this.items.splice(0);
-        await Promise.all(removed.map((track, index) => this.release(track, index === 0 ? closed : undefined)));
+        this.items.length = 0;
+        await this.release(closed);
     }
 
     async stop() {

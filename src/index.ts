@@ -1,5 +1,9 @@
-export { Melodicord, type MelodicordOptions } from './Melodicord';
-export { Downloader, type AudioFile } from './Downloader';
+export { Melodicord, type MelodicordOptions, type SearchResults } from './Melodicord';
+export { Downloader, type AudioFile, type DownloadOptions } from './Downloader';
+export { Metadata, type MetadataOptions } from './Metadata';
+export { Matcher } from './Matcher';
+export { MusicBrainz, type MusicBrainzOptions } from './providers/MusicBrainz';
+export { Jamendo } from './providers/Jamendo';
 export { Track, type TrackOptions, type TrackAuthor, type PlaylistInfo } from './Track';
 export { Spotify, Spotify as MelodicordSpotifyClient, SpotifyError, type SpotifyClientOptions } from './providers/Spotify';
 export { Local } from './providers/Local';

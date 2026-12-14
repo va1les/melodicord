@@ -13,6 +13,16 @@ export interface PlaylistInfo {
 
 export interface TrackOptions {
     id?: string;
+    ids?: Record<string, string>;
+    mbid?: string;
+    releaseMbid?: string;
+    trackNumber?: number;
+    discNumber?: number;
+    albumArtist?: string;
+    genres?: string[];
+    version?: string;
+    license?: string;
+    downloadAllowed?: boolean;
     title: string;
     artists?: TrackAuthor[];
     album?: string;
@@ -23,7 +33,7 @@ export interface TrackOptions {
     from: string;
     url?: string;
     playlist?: PlaylistInfo;
-    audio?: { source: string; id: string };
+    audio?: { source: string; id: string; license?: string; url?: string };
     requestedBy?: string;
 }
 
@@ -37,6 +47,16 @@ function formatTime(milliseconds: number) {
 
 export class Track implements TrackOptions {
     readonly id?: string;
+    readonly ids: Record<string, string>;
+    readonly mbid?: string;
+    readonly releaseMbid?: string;
+    readonly trackNumber?: number;
+    readonly discNumber?: number;
+    readonly albumArtist?: string;
+    readonly genres?: string[];
+    readonly version?: string;
+    readonly license?: string;
+    readonly downloadAllowed?: boolean;
     readonly title: string;
     readonly artists: TrackAuthor[];
     readonly album?: string;
@@ -54,6 +74,18 @@ export class Track implements TrackOptions {
 
     constructor(options: TrackOptions) {
         this.id = options.id;
+        this.ids = { ...options.ids };
+        if (options.id) this.ids[options.from] = options.id;
+        this.mbid = options.mbid ?? this.ids.musicbrainz;
+        if (this.mbid) this.ids.musicbrainz = this.mbid;
+        this.releaseMbid = options.releaseMbid;
+        this.trackNumber = options.trackNumber;
+        this.discNumber = options.discNumber;
+        this.albumArtist = options.albumArtist;
+        this.genres = options.genres;
+        this.version = options.version;
+        this.license = options.license;
+        this.downloadAllowed = options.downloadAllowed;
         this.title = options.title;
         this.artists = options.artists ?? [];
         this.album = options.album;

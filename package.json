@@ -8,6 +8,7 @@
         "build": "tsc",
         "typecheck": "tsc --noEmit",
         "test": "npm run build && node --test",
+        "demo": "npm run build && node --env-file-if-exists=.env examples/search.mjs",
         "prepack": "npm run build"
     },
     "keywords": [
@@ -23,10 +24,10 @@
     },
     "devDependencies": {
         "@discordjs/voice": "^0.19.2",
-        "discord.js": "^14.28.1",
         "@types/node": "^24.19.5",
-        "typescript": "^7.0.2",
-        "opusscript": "0.0.8"
+        "discord.js": "^14.28.1",
+        "opusscript": "0.0.8",
+        "typescript": "^7.0.2"
     },
     "repository": {
         "type": "git",
@@ -72,5 +73,9 @@
         "opusscript": {
             "optional": true
         }
+    },
+    "dependencies": {
+        "ipaddr.js": "^2.5.0",
+        "music-metadata": "^13.5.1"
     }
 }

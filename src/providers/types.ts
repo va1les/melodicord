@@ -5,20 +5,29 @@ export interface SearchOptions {
     limit?: number;
     market?: string;
     signal?: AbortSignal;
+    providers?: string | string[];
+    mode?: 'first' | 'all';
+    deduplicate?: boolean;
 }
 
 export interface MetadataProvider {
+    readonly name?: string;
     search(query: string, options: SearchOptions): Promise<TrackOptions[]>;
 }
 
-export interface AudioStream {
+interface AudioInfo {
     source: string;
     id: string;
+    license?: string;
+    url?: string;
+}
+
+export interface AudioStream extends AudioInfo {
     open(signal: AbortSignal): Promise<Readable>;
 }
 
-export type AudioSource = AudioStream | { source: string; id: string; filename: string };
+export type AudioSource = AudioStream | (AudioInfo & { filename: string });
 
 export interface AudioProvider {
-    resolve(track: Track, signal?: AbortSignal): Promise<AudioSource | undefined>;
+    resolve(track: Track, signal?: AbortSignal, purpose?: 'playback' | 'export'): Promise<AudioSource | undefined>;
 }

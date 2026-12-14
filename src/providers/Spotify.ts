@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { readJson, retryAfter } from '../audio/HTTP';
 import { Track, type PlaylistInfo } from '../Track';
 import type { MetadataProvider, SearchOptions } from './types';
 
@@ -18,6 +19,8 @@ interface SpotifyItem {
     album?: SpotifyItem;
     owner?: { display_name?: string; external_urls?: { spotify?: string } };
     duration_ms?: number;
+    track_number?: number;
+    disc_number?: number;
     release_date?: string;
     external_ids?: { isrc?: string };
     is_playable?: boolean;
@@ -48,6 +51,9 @@ function toTrack(item: SpotifyItem | null | undefined, playlist?: PlaylistInfo, 
         artists: item.artists?.flatMap(artist => artist?.name
             ? [{ name: artist.name, url: artist.external_urls?.spotify }] : []),
         album: album?.name,
+        albumArtist: album?.artists?.map(artist => artist.name).filter(Boolean).join(', ') || undefined,
+        trackNumber: item.track_number,
+        discNumber: item.disc_number,
         milliseconds: item.duration_ms,
         releaseDate: album?.release_date,
         thumbnail: album?.images?.[0]?.url,
@@ -61,6 +67,7 @@ function toTrack(item: SpotifyItem | null | undefined, playlist?: PlaylistInfo, 
 const api = 'https://api.spotify.com/v1/';
 
 export class Spotify implements MetadataProvider {
+    readonly name = 'spotify';
     #authorization: string;
     private market?: string;
     #token?: string;
@@ -77,15 +84,13 @@ export class Spotify implements MetadataProvider {
         const timeout = AbortSignal.timeout(15000);
         const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
         const response = await fetch(url, { ...init, signal, redirect: 'error' });
-        if (response.ok) return await response.json() as T;
+        if (response.ok) return readJson<T>(response);
 
-        const body = await response.json().catch(() => null) as {
+        const body = await readJson<{
             error?: string | { reason?: string; message?: string };
-        } | null;
+        }>(response).catch(() => null);
         const detail = typeof body?.error === 'string' ? body.error : body?.error?.reason ?? body?.error?.message;
-        const header = response.headers.get('retry-after');
-        const seconds = header === null ? undefined : /^\d+$/.test(header)
-            ? Number(header) : Math.ceil(Math.max(0, Date.parse(header) - Date.now()) / 1000);
+        const seconds = retryAfter(response.headers);
 
         if (response.status === 429 && retry && seconds !== undefined && seconds <= 30 && detail !== 'QUOTA_EXCEEDED') {
             await delay(seconds * 1000, undefined, { signal: init.signal ?? undefined });
@@ -159,6 +164,7 @@ export class Spotify implements MetadataProvider {
             params.set('limit', '50');
             next = path + (album ? '/tracks?' : '/items?') + params;
         } else {
+            if (/^(?:https:\/\/(?:musicbrainz\.org|(?:www\.)?jamendo\.com)\/|jamendo:|isrc:)/i.test(query)) return [];
             if (/^(https?:\/\/|spotify:)/i.test(query)) throw new Error('Unsupported music URL.');
             params.set('q', query);
             params.set('type', 'track');

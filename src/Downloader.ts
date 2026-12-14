@@ -1,10 +1,33 @@
 import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdir, rename, rm, stat } from 'node:fs/promises';
+import { link, mkdir, rename, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { Transform } from 'node:stream';
 import type { AudioSource, AudioStream } from './providers/types';
+import type { Track } from './Track';
+import type { Metadata, MetadataOptions } from './Metadata';
+import { encodeMP3 } from './audio/FFmpeg';
+
+export interface DownloadOptions {
+    output: string;
+    format?: 'mp3';
+    bitrate?: number;
+    maxBytes?: number;
+    timeout?: number;
+    signal?: AbortSignal;
+    metadata?: boolean;
+    cover?: boolean | string | Buffer;
+    requireCover?: boolean;
+}
+
+function outputName(track: Track) {
+    const name = [track.author?.name, track.title].filter(Boolean).join(' - ')
+        .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim().replace(/^\.+/, '');
+    const safe = Array.from(name).slice(0, 60).join('').replace(/[. ]+$/, '') || randomUUID();
+    return /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(safe) ? '_' + safe : safe;
+}
 
 export interface AudioFile {
     filename: string;
@@ -25,19 +48,69 @@ export class Downloader {
         this.downloadDir = resolve(directory);
     }
 
-    async downloadTrack(audio: AudioSource, signal?: AbortSignal): Promise<AudioFile> {
+    async exportMP3(file: AudioFile, track: Track, metadata: Metadata, options: DownloadOptions, signal: AbortSignal) {
+        const { maxBytes = 100 * 1024 * 1024, bitrate = 192 } = options;
+        const output = resolve(options.output);
+        const temporary = join(output, '.' + randomUUID() + '.mp3');
+        const path = join(output, outputName(track) + '.mp3');
+        const tags: MetadataOptions = options.metadata === false ? {} : {
+            title: track.title, artist: track.artists.length ? track.artists.map(artist => artist.name) : undefined,
+            album: track.album, albumArtist: track.albumArtist, releaseDate: track.releaseDate,
+            trackNumber: track.trackNumber, discNumber: track.discNumber, genre: track.genres, isrc: track.isrc
+        };
+        let coverError: string | undefined;
+        await mkdir(output, { recursive: true });
+        try {
+            await encodeMP3(file.filename, temporary, bitrate, maxBytes, signal);
+            if (options.cover || options.requireCover) {
+                if (typeof options.cover === 'string' || Buffer.isBuffer(options.cover)) tags.cover = options.cover;
+                else if (track.releaseMbid && /^[a-f\d-]{36}$/i.test(track.releaseMbid)) {
+                    tags.cover = 'https://coverartarchive.org/release/' + track.releaseMbid + '/front';
+                } else if (track.from === 'local' && /\.mp3$/i.test(file.filename)) {
+                    tags.cover = (await metadata.read(file.filename)).cover;
+                } else if (track.thumbnail?.startsWith('https://') && track.from !== 'spotify') {
+                    tags.cover = track.thumbnail;
+                }
+                if (!tags.cover) {
+                    if (options.requireCover) throw new Error('No cover available for this release.');
+                    coverError = 'No cover available for this release.';
+                }
+            }
+            try {
+                if (options.metadata !== false || tags.cover) await metadata.write(temporary, tags, signal);
+            } catch (error) {
+                signal.throwIfAborted();
+                if (!tags.cover || options.requireCover) throw error;
+                coverError = error instanceof Error ? error.message : 'Cover unavailable.';
+                delete tags.cover;
+                if (options.metadata !== false) await metadata.write(temporary, tags, signal);
+            }
+            const { size } = await stat(temporary);
+            if (!size || size > maxBytes) throw new Error('Invalid MP3 size or size limit exceeded.');
+            signal.throwIfAborted();
+            await link(temporary, path);
+            return { path, size, bitrate, format: 'mp3' as const, audio: track.audio, coverError };
+        } finally {
+            await rm(temporary, { force: true });
+        }
+    }
+
+    async downloadTrack(audio: AudioSource, signal?: AbortSignal, maxBytes = 100 * 1024 * 1024, purpose = 'playback'): Promise<AudioFile> {
+        if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError('Invalid size limit.');
         signal?.throwIfAborted();
         if ('filename' in audio) {
             const filename = resolve(audio.filename);
-            if (!(await stat(filename)).isFile()) throw new Error('Expected an audio file.');
+            const info = await stat(filename);
+            if (!info.isFile()) throw new Error('Expected an audio file.');
+            if (purpose === 'export' && info.size > maxBytes) throw new Error('Audio exceeds size limit.');
             return { filename, async release() {} };
         }
 
-        const key = JSON.stringify([audio.source, audio.id]);
+        const key = JSON.stringify([audio.source, audio.id, purpose, maxBytes]);
         let download = this.downloads.get(key);
         if (!download) {
             const controller = new AbortController();
-            download = { controller, ready: this.save(audio, controller.signal), users: 0 };
+            download = { controller, ready: this.save(audio, controller.signal, maxBytes), users: 0 };
             this.downloads.set(key, download);
         }
 
@@ -71,7 +144,7 @@ export class Downloader {
         }
     }
 
-    private async save(audio: AudioStream, signal: AbortSignal) {
+    private async save(audio: AudioStream, signal: AbortSignal, maxBytes: number) {
         const filename = join(this.downloadDir, randomUUID());
         const temporary = filename + '.part';
         await mkdir(this.downloadDir, { recursive: true, mode: 0o700 });
@@ -79,7 +152,14 @@ export class Downloader {
         try {
             signal.throwIfAborted();
             const stream = await audio.open(signal);
-            await pipeline(stream, createWriteStream(temporary, { flags: 'wx', mode: 0o600 }), { signal });
+            let size = 0;
+            const limit = new Transform({
+                transform(chunk: Buffer, _, done) {
+                    size += chunk.length;
+                    done(size > maxBytes ? new Error('Audio exceeds size limit.') : null, chunk);
+                }
+            });
+            await pipeline(stream, limit, createWriteStream(temporary, { flags: 'wx', mode: 0o600 }), { signal });
             signal.throwIfAborted();
             if (!(await stat(temporary)).size) throw new Error('Empty audio stream.');
             await rename(temporary, filename);

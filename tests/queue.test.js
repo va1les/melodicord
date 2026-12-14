@@ -78,6 +78,63 @@ test('stop cancels in-flight and queued searches without starting playback', asy
     player.destroy();
 });
 
+test('playlists prepare one track, shuffle only upcoming entries and cancel stale work', async t => {
+    const playlist = { type: 'playlist', name: 'Set' };
+    const attempts = [];
+    const player = new Player(new EventEmitter(), {
+        leaveOnEnd: false,
+        metadataProviders: [{ async search(query) {
+            return ['a', 'b', 'c', 'd'].map(title => ({
+                title, from: 'test', playlist: query === 'set' ? playlist : undefined
+            }));
+        } }],
+        audioProviders: [{ async resolve(track, signal) {
+            const pending = Promise.withResolvers();
+            attempts.push({ title: track.title, signal, pending });
+            return pending.promise;
+        } }]
+    });
+    t.after(() => player.destroy());
+    const queue = connect(player);
+    const errors = [];
+    player.on('playbackError', (_, error) => errors.push(error));
+    const playing = queue.play('set');
+    await delay(0);
+    assert.deepEqual(attempts.map(item => item.title), ['a']);
+    const initial = [...queue.tracks];
+    const random = t.mock.method(Math, 'random', () => 1 - Number.EPSILON);
+    queue.shuffle();
+    assert.deepEqual(queue.tracks, initial);
+    random.mock.mockImplementation(() => 0);
+    queue.shuffle();
+    random.mock.restore();
+    assert.equal(queue.current(), initial[0]);
+    assert.deepEqual(queue.tracks.map(item => item.title), ['a', 'c', 'd', 'b']);
+    assert.deepEqual(new Set(queue.tracks), new Set(initial));
+
+    await queue.skip();
+    assert.ok(attempts[0].signal.aborted);
+    attempts[0].pending.resolve({ source: 'test', id: 'old', filename: __filename });
+    await playing;
+    assert.equal(attempts[1].title, 'c');
+    attempts[1].pending.resolve(undefined);
+    await delay(0);
+    assert.equal(errors.length, 1);
+    assert.equal(attempts[2].title, 'd');
+    await queue.clear();
+    assert.ok(attempts[2].signal.aborted);
+    attempts[2].pending.resolve(undefined);
+    const single = queue.play('song');
+    await delay(0);
+    assert.equal(queue.size(), 1);
+    await queue.stop();
+    assert.ok(attempts[3].signal.aborted);
+    attempts[3].pending.resolve(undefined);
+    await single;
+    assert.equal(queue.currentResource, null);
+    assert.equal(errors.length, 1);
+});
+
 test('a stream stays cached until the last queue releases it', async t => {
     const dir = await mkdtemp(join(tmpdir(), 'melodicord-stream-'));
     const filename = join(dir, 'original.wav');

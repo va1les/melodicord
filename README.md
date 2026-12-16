@@ -1,6 +1,6 @@
 # Melodicord
 
-Melodicord searches music catalogs, matches recordings, exports MP3 files and edits ID3 tags. Discord playback is optional.
+Melodicord searches catalogs, matches recordings across sources, downloads authorized audio and verifies the exported files. Discord playback is optional.
 
 ## Installation
 
@@ -42,7 +42,7 @@ Run `ci` on first setup or when the lockfile changes. On macOS, Linux or in Comm
 The demo starts in **downloadable files** mode. Spotify and MusicBrainz cards do not count as files. No API keys are needed:
 
 1. Enter `Спутник - волк` for a full, CC0 MP3 from Internet Archive, or `incompetech: Sneaky Snitch` for the full CC BY 4.0 recording.
-2. Pick the number. If a recording has multiple sources, pick the exact source to save. Review the source page and license, then enter `y`. The export appears in `./downloads`; the original is kept.
+2. Select a number to start an export to `./downloads`. For multiple offers choose a specific file or enter 0 for automatic matching. Existing filenames get a numeric suffix.
 3. To check a track that is not available for export, use `all: Artist - Title`. For example, `all: NEWLIGHTCHILD - Rider` is a catalog search, not a promise of a file. You can also search one catalog with `musicbrainz:` or `spotify:`. A relative filename, e.g. `session.flac`, stays local.
 4. Enter `0` to search again or submit an empty query to exit.
 
@@ -56,7 +56,33 @@ For optional settings, copy [.env.example](.env.example) to `.env` only if you d
 
 ### SoundCloud
 
-Use `sc: Artist - Title`, `soundcloud: Artist - Title` or a public SoundCloud track URL. Eligible results save a full author-published audio file; other results show why they cannot be exported. For yt-dlp setup, examples and supported author files see the [SoundCloud guide](docs/soundcloud.md).
+Use `sc: Artist - Title`, `soundcloud: Artist - Title` or a public SoundCloud track URL. Selecting a result starts with that exact URL, tries the uploader's approved file and then checks other configured sources for the same recording. For a live example try `https://soundcloud.com/kevinmacleodofficial/sneaky-snitch`. For setup and the permission rules see the [download guide](docs/soundcloud.md).
+
+Run `npm run diagnose` to check the executables, extractor list and live searches. It exits with a nonzero status if a configured check fails. Use `npm run demo -- --debug --format=flac` to see attempts, formats and transfer progress. For a standalone yt-dlp release, `npm run update:yt-dlp` explicitly invokes its built-in updater. Use the original package manager for package-managed copies.
+
+### Automatic downloads
+
+```js
+import { Melodicord, SoundCloud, Bandcamp, Audius, Incompetech, InternetArchive } from 'melodicord';
+
+const sc = new SoundCloud({ executable: process.env.MELODICORD_YTDLP || 'yt-dlp' });
+const providers = [sc, new Incompetech(), new InternetArchive(sc.ytDlp), new Audius(), new Bandcamp(sc.ytDlp)];
+const music = new Melodicord({ metadataProviders: providers, audioProviders: providers });
+const [track] = await music.search('sc: Kevin MacLeod - Sneaky Snitch');
+if (!track) throw new Error('No track found.');
+const saved = await music.download(track, {
+    output: './downloads', format: 'mp3', onConflict: 'unique', cover: true,
+    signal: AbortSignal.timeout(120000),
+    onDebug: event => console.log(event.provider, event.loader, event.status, event.message),
+    onTransfer: bytes => console.log(bytes),
+    onProgress: stage => console.log(stage)
+});
+console.log(saved.path, saved.audio, saved.milliseconds, saved.attempts);
+```
+
+`download` checks the selected provider first. A failed transfer, checksum mismatch, decoding error, preview or duration mismatch releases the temporary input and advances to the next loader. Matching other catalogs requires artist, title, version compatibility and measured duration. A matching ISRC adds evidence. The selected track supplies the tags. The actual source, ID, public link and license are in `saved.audio`. Review the license before using or sharing a file.
+
+The result includes the ordered `attempts`. For multiple failures, catch `DownloadError` and inspect `attempts` and `errors`. A single failure retains its original error. Network and access errors are also reported via `providerError`. Aborting the operation stops all attempts. Output errors such as a full disk or duplicate path are terminal. Set `fallback: false` to skip other catalogs. Local tracks stay local. For a strictly bound selection use `downloadOffer`.
 
 ## Core
 
@@ -77,7 +103,7 @@ try {
 
 To hear a file without Discord, run `npm run build` (`npm.cmd run build` in PowerShell) and then `node examples/local.mjs "./music/live/session.flac"` from the checkout.
 
-- `localDir` enables lookup by relative filename. Use a dedicated directory containing audio you can share. Absolute paths, traversal and links outside it are rejected. Supported extensions include MP3, FLAC, WAV, M4A, AAC, Ogg, Opus, AIFF, WebM and WMA. MP3s use ID3 metadata when available. Other titles come from filenames.
+- `localDir` enables lookup by relative filename. Use a dedicated directory containing audio you can share. Absolute paths, traversal and links outside it are rejected. MP3, FLAC, WAV, M4A, AAC, Ogg and Opus support text lookup by filename and tags. AIFF, WebM and WMA also support lookup by relative path.
 - `getAudio(track, signal?)` returns a filename and an idempotent async `release()`. The caller owns local files. Only file-capable sources are cached under `downloadDir` (default `melodicord` in the OS temp directory) until the last user releases them. Queues release their own files. `getPlayback(track, signal)` returns either a releasable file or a Node readable for streaming-only sources; consume or destroy that stream instead of saving it.
 - Core events are `search(query, tracks)`, `providerError(name, error)` and `audioReady(track, filename)`.
 - Tracks have a `title`, `artists`, metadata source `from` and provider `ids`. Optional fields include `id`, `mbid`, `releaseMbid`, `album`, `albumArtist`, `trackNumber`, `discNumber`, `milliseconds`, `duration`, `releaseDate`, `genres`, `version`, `thumbnail`, `isrc`, `url`, `license`, `playbackAvailable`, `downloadAllowed`, `playlist` and the resolved `audio` source.
@@ -99,7 +125,7 @@ for (const { provider, error } of tracks.errors) console.warn(provider, error.me
 for (const track of tracks) console.log(track.title, track.from, track.url);
 ```
 
-By default, search tries providers in order until one returns results. Select a single source with `providers: 'spotify'`, an ordered set with an array, or every configured source with `mode: 'all'`. Arrays default to all selected providers. Set `mode: 'first'` to use fallback order. `mode: 'all'` and explicitly selecting `local` both include text search of MP3 tags and filenames directly under `localDir`. The default sequential search still uses local files only by relative filename.
+By default, search tries providers in order until one returns results. Select a single source with `providers: 'spotify'`, an ordered set with an array, or every configured source with `mode: 'all'`. Arrays default to all selected providers. Set `mode: 'first'` to use fallback order. Both `mode: 'all'` and explicit `local` selection include text search directly under `localDir`. The default sequential search still uses local files only by relative filename.
 
 Combined text results alternate between providers up to `limit`, respecting each provider's page size. Duplicate ISRCs or source IDs are filtered by default. Album and playlist queries return a separate ordered collection, including repetitions, without the text limit. First-mode errors propagate. Combined search exposes partial failures in `tracks.errors` and rejects if failures leave no results. Pass `signal` to cancel.
 
@@ -121,7 +147,7 @@ const file = await music.downloadOffer(result.offers[0], {
 console.log(file.path);
 ```
 
-Use `results.errors` to distinguish an offline source from a genuine miss. Download offers belong to the `Melodicord` instance that produced them; keep the original offer until selection. On export, the selected source and ID are rechecked, with no silent substitution from another provider. The original `search()` and `download()` interfaces are unchanged.
+Use `results.errors` to distinguish an offline source from a genuine miss. Download offers belong to the `Melodicord` instance that produced them. Keep the original offer until selection. On export the selected source and ID are rechecked. This path never switches providers. Use `search` and `download` for automatic alternatives, including records that have no initial offer.
 
 ### MusicBrainz
 
@@ -140,7 +166,7 @@ Jamendo exposes separate [stream and download URLs](https://developer.jamendo.co
 - **Export:** `download()` is an explicit, permanent operation. The provider rechecks `audiodownload_allowed === true` and requires an `audiodownload` URL. It never substitutes the stream. See [download permissions](https://developer.jamendo.com/v3.0/tracks/file).
 - **Redistribution:** a download flag does not authorize redistribution, public playback or commercial use. Check the individual license, credit the artist and Jamendo, and link to the original track. Follow [Jamendo API terms §§3–4](https://devportal.jamendo.com/api_terms_of_use), including limits on caching, offline access and commercial applications. The demo does not grant any rights.
 
-## MP3 export and tags
+## Formats, validation and tags
 
 ```js
 const saved = await music.download(track, {
@@ -156,11 +182,15 @@ console.log(await music.metadata.read(saved.path));
 // To clear ID3 tags explicitly, use await music.metadata.remove(saved.path).
 ```
 
-`download` converts audio to a permanent MP3. The default bitrate is 192 kbps. A higher target bitrate cannot restore lost detail. Set `onConflict` to `'error'` (default, `EEXIST`), `'unique'` (adds ` (2)`, ` (3)`, etc.) or `'overwrite'` (explicit replacement only after encoding and tagging succeed). The first two policies use atomic hard links and require a supporting filesystem. Overwrite uses a same-directory rename and refuses to replace the input audio itself. Temporary inputs are released automatically. Set `timeout` in milliseconds (default 120000), `maxBytes` for input and output (default 100 MiB) or pass an AbortSignal as `signal`.
+`format` accepts `mp3` (default), `wav`, `flac`, `m4a`, `aac`, `ogg`, `opus` and `original`. Original mode copies the verified input byte for byte unless tagging or artwork is explicitly requested. It returns the actual extension. Other formats reuse compatible audio when possible. Setting an explicit bitrate requests encoding for lossy output. The default lossy encoder rate is 192 kbps. A higher target bitrate cannot restore lost detail. Use an FFmpeg build with the encoders you need, including libmp3lame, libopus and libvorbis.
+
+Both the input and final file pass ffprobe and a full decode before publication. The validator compares the decoded duration to the expected duration with 2% tolerance bounded to 150–3000 ms. Without a trusted reference, decoding alone cannot prove a recording is complete. The old `verifyDuration` flag is retained for compatibility. `probeAudio(path, signal?)` and `validateAudio(path, expectedMs, signal)` are also exported.
+
+Set `onConflict` to `'error'` (default, `EEXIST`), `'unique'` (numeric suffix) or `'overwrite'` (explicit replacement only after processing succeeds). The first two policies use atomic hard links and require a supporting filesystem. Overwrite uses a same-directory rename and refuses to replace the input itself. Temporary inputs are released automatically. Defaults are 120000 ms total `timeout`, 60000 ms `transferTimeout` per loader and 100 MiB `maxBytes` for input and output.
 
 Set `verifyDuration: true` to reject corrupt or truncated output and compare the saved audio with the expected recording duration, when known. The console demo enables it for downloads.
 
-Metadata defaults to enabled and covers to disabled. The same `Metadata` module reads and patches ID3 tags including album artist, release date, disc number, genre and ISRC. Use `releaseDate` for a full date, `genre` or `artist` for one or more strings. Legacy ID3v2.2/2.3 writes migrate readable common fields to ID3v2.4. Unrecognized legacy frames may not survive migration.
+Except in original mode, metadata defaults to enabled. Artwork is opt-in. The same `Metadata` module reads and patches tags including album artist, release date, disc number, genre and ISRC. Use `releaseDate` for a full date, `genre` or `artist` for one or more strings. Container support varies by field. Legacy ID3v2.2/2.3 writes migrate readable common fields to ID3v2.4. Unrecognized legacy frames may not survive migration.
 
 `cover: true` uses a specific [Cover Art Archive release](https://musicbrainz.org/doc/Cover_Art_Archive/API), an embedded local cover or an approved thumbnail. You can also supply a file path, Buffer or approved HTTPS URL. JPEG and PNG covers are limited to 5 MiB. Missing covers return `coverError` unless `requireCover: true` is set. Use only artwork you have permission to embed. Spotify thumbnails are excluded from automatic embedding.
 

@@ -1,6 +1,7 @@
 import { openMedia, readJson, retryAfter } from '../audio/HTTP';
 import type { Track, TrackOptions } from '../Track';
-import type { AudioProvider, MetadataProvider, SearchOptions } from './types';
+import type { AudioLoader, AudioProvider, MetadataProvider, SearchOptions } from './types';
+import type { YtDlp } from './YtDlpSearch';
 
 const archive = 'https://archive.org';
 const userAgent = 'Melodicord/1.0.3 (https://github.com/va1les/melodicord)';
@@ -20,7 +21,7 @@ interface Item {
 interface SearchResult {
     response?: { docs?: RecordData[] };
 }
-type Candidate = { track: TrackOptions; file: string };
+type Candidate = { track: TrackOptions; file: string; sha1?: string };
 class ArchiveHTTPError extends Error {
     constructor(readonly status: number, readonly retryAfterSeconds?: number) {
         super('Internet Archive HTTP ' + status);
@@ -46,7 +47,7 @@ function safeId(id: string) {
 }
 
 function safeFile(filename: string) {
-    return filename.length <= 240 && /^[^/\\\x00-\x1f\x7f]+\.(?:mp3|flac|ogg|wav|m4a|aiff?)$/i.test(filename);
+    return filename.length <= 240 && /^[^/\\\x00-\x1f\x7f]+\.(?:mp3|flac|ogg|wav|m4a|aac|opus|aiff?)$/i.test(filename);
 }
 
 function restricted(data: RecordData) {
@@ -104,6 +105,8 @@ function wait(ms: number, signal: AbortSignal) {
 export class InternetArchive implements MetadataProvider, AudioProvider {
     readonly name = 'internetarchive';
 
+    constructor(private readonly ytDlp?: YtDlp) {}
+
     private async get<T>(url: URL, signal: AbortSignal): Promise<T> {
         for (let attempt = 0; ; attempt++) {
             signal.throwIfAborted();
@@ -139,13 +142,15 @@ export class InternetArchive implements MetadataProvider, AudioProvider {
         // An explicitly restrictive item licence cannot be overridden by file tags.
         if (m.licenseurl != null && !itemLicense) return [];
         const url = archive + '/details/' + id;
+        const art = item.files.slice(0, 500).find(file => file?.source === 'original' && file.name === id + '.jpg'
+            && !restricted(file) && (file.licenseurl == null ? itemLicense : trackLicense(file.licenseurl)));
         const out: Candidate[] = [];
         for (const f of item.files.slice(0, 500)) {
             if (!f || typeof f !== 'object' || f.source !== 'original' || restricted(f)) continue;
             const file = firstText(f.name);
             const license = f.licenseurl != null ? trackLicense(f.licenseurl) : itemLicense;
             if (!file || !safeFile(file) || !license || !firstText(f.format)) continue;
-            if (/\b(?:preview|excerpt|snippet|sample)\b/i.test([file, f.title, f.format].map(firstText).join(' '))) continue;
+            if (/\b(?:preview|excerpt|snippet|sample)\b/i.test([file, f.title, f.format].map(firstText).join(' ').replace(/_/g, ' '))) continue;
             const title = firstText(f.title);
             const artist = firstText(f.artist) ?? firstText(f.creator) ?? firstText(m.creator);
             const seconds = Number(f.length);
@@ -154,9 +159,11 @@ export class InternetArchive implements MetadataProvider, AudioProvider {
                 || !Number.isSafeInteger(bytes) || bytes <= 0) continue;
             const trackId = id + '/' + file;
             const asNumber = Number(f.track);
-            out.push({ file, track: {
+            out.push({ file, sha1: firstText(f.sha1), track: {
                 id: trackId, from: this.name, title, artists: [{ name: artist }],
                 album: firstText(f.album) ?? firstText(m.title), milliseconds: Math.round(seconds * 1000),
+                releaseDate: /^\d{4}(?:-\d\d-\d\d)?/.exec(firstText(m.date) ?? '')?.[0],
+                thumbnail: art ? archive + '/download/' + id + '/' + id + '.jpg' : undefined,
                 trackNumber: Number.isSafeInteger(asNumber) && asNumber > 0 ? asNumber : undefined,
                 version: m.mediatype === 'etree' ? 'live' : undefined,
                 license, url, downloadAllowed: true, playbackAvailable: true,
@@ -214,15 +221,28 @@ export class InternetArchive implements MetadataProvider, AudioProvider {
         return found.slice(0, limit);
     }
 
+    loaders(track: Track): AudioLoader[] {
+        const direct: AudioLoader = { name: 'HTTPS', resolve: signal => this.resolve(track, signal) };
+        const yt = this.ytDlp;
+        if (!yt) return [direct];
+        return [{ name: 'yt-dlp', resolve: async (signal, report) => {
+            const source = await this.resolve(track, signal);
+            if (!source?.sha1 || !/^[a-f0-9]{40}$/i.test(source.sha1)) return;
+            const [item, file] = splitId(source.id)!;
+            const url = archive + '/details/' + item + '/' + encodeURIComponent(file);
+            return { ...source, open: (abort: AbortSignal) => yt.openDownload(url, source.id, abort, report) };
+        } }, direct];
+    }
+
     async resolve(track: Track, signal?: AbortSignal) {
         const id = track.audio?.source === this.name ? track.audio.id : track.ids[this.name];
         const parts = id && splitId(id);
         if (!parts) return;
         const deadline = AbortSignal.timeout(deadlineMs);
         const rows = await this.candidates(parts[0], signal ? AbortSignal.any([signal, deadline]) : deadline);
-        const picked = rows.find(row => row.file === parts[1])?.track.audio;
-        if (!picked) return;
-        return { ...picked, open: (opened: AbortSignal) => openMedia(
+        const picked = rows.find(row => row.file === parts[1]);
+        if (!picked?.track.audio) return;
+        return { ...picked.track.audio, sha1: picked.sha1, open: (opened: AbortSignal) => openMedia(
             new URL(archive + '/download/' + parts[0] + '/' + encodeURIComponent(parts[1])),
             ['archive.org'], opened
         ) };

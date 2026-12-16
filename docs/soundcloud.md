@@ -1,28 +1,73 @@
-# SoundCloud search and artist-file export
+# Downloading a recording
 
-Melodicord can find public SoundCloud tracks with `sc:`, `soundcloud:`, or a canonical `https://soundcloud.com/artist/track` URL. These commands do not consult any other catalog.
+Install [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases) as a separate executable. Set `MELODICORD_YTDLP` to its absolute path, place a verified binary in `.cache/tools/yt-dlp.exe` on Windows or `.cache/tools/yt-dlp` on Linux, or use PATH. Set `MELODICORD_FFMPEG` and `MELODICORD_FFPROBE` if needed.
 
-1. Install Node.js, FFmpeg with libmp3lame, ffprobe, and [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases) for text search. Verify with `node --version`, `ffmpeg -version`, `ffprobe -version` and `yt-dlp --version`. yt-dlp is not required for opening canonical track links.
-2. Place yt-dlp on PATH, set `MELODICORD_YTDLP` in `.env` to an absolute executable path, or place a verified binary in the checkout at `.cache/tools/yt-dlp.exe` (Windows) / `.cache/tools/yt-dlp` (Linux). The binary is not bundled or tracked. Use the demo with --check-tools to check versions. The optional MELODICORD_FFMPEG and MELODICORD_FFPROBE variables override the programs found on PATH.
-3. Run `npm.cmd run demo` in Windows PowerShell, or `npm run demo` on Linux. Try `sc: newlightchild - roman` or `soundcloud: newlightchild - Let Me Know`. These recordings have no eligible author file in their SoundCloud descriptions. They are reported as such, never replaced with a preview or a remix.
-4. To actually get a file, paste [Gone Goose — Obviously (Original Mix)](https://soundcloud.com/gonegoose/obviously-original-mix-free-download-in-description) or [Gone Goose — ALIZÉE (Original Mix)](https://soundcloud.com/gonegoose/alizee-original-mix-free-donwload). Pick a result and confirm with `y`. The console displays the source, license and format, and writes the completed MP3 to `downloads`. Use Ctrl+C to cancel an active operation.
+```sh
+npm run diagnose
+npm run demo -- --debug --format=mp3
+```
 
-## Which files are eligible?
+On Windows PowerShell use `npm.cmd` if the execution policy blocks `npm.ps1`. The demo accepts Ctrl+C during an operation. Enter a blank query to exit.
 
-The adapter only accepts a public SoundCloud track with explicit Creative Commons permission and a single explicit **free download** link published in its description. It supports artist files on approved Dropbox and Incompetech hosts (MP3, AAC/M4A, FLAC, WAV and Ogg/Opus). It rechecks the exact recording and published link before opening; IPs and redirects are guarded by the existing downloader, and the response is checked for its audio signature. The exporter checks duration, writes tags and an approved cover when available, and does not serve a partial file. SoundCloud audio URLs, protected playback, cookies, DRM and borrowed tokens are not used. If SoundCloud has its own Download file button, the console points to the official page, where SoundCloud may require signing in.
+## SoundCloud
 
-If the author file is already MP3 the demo preserves its compressed audio and rewrites metadata when necessary. Other accepted formats are converted to MP3; this mode does not promise a byte-identical original file for non-MP3 inputs. Use or share the file only as the artist's terms allow, with the attribution and source shown in the demo.
+Try `sc: newlightchild`, `sc: newlightchild - roman`, `sc: newlightchild - SIGNAL`, `soundcloud: newlightchild - Let Me Know` or a public permalink. Check the URL before selecting one of several uploads. The console displays the metadata provider separately from the available audio.
+
+1. The SoundCloud provider rechecks the public permalink and recording ID. It distinguishes the original download, previews, protected formats and playback streams. An entry such as `hls_aac_160k` indicates a playback format. Its bitrate says nothing about export permission.
+2. The native file path requires an enabled download, remaining downloads and the exact `download` format returned by the extractor. Use this path only with appropriate permission from the service and rightsholder. [SoundCloud's download help](https://help.soundcloud.com/hc/en-us/articles/115003448787-Downloading-tracks) describes account requirements. The [API terms](https://developers.soundcloud.com/docs/api/terms-of-use) restrict caching and persistent storage.
+3. For an authorized session, the optional `MELODICORD_SOUNDCLOUD_COOKIES` variable points to a dedicated Netscape-format file outside the repository. Treat it as a secret. yt-dlp can update that file. No browser profile is read. The session is used only for SoundCloud inspection and originals. The application never uses playback formats as a replacement for a disabled download.
+4. The publisher loader checks for a single explicit free download on approved Dropbox or Incompetech hosts under a supported open license. It rechecks the declaration at transfer time. Try [Gone Goose — Obviously](https://soundcloud.com/gonegoose/obviously-original-mix-free-download-in-description).
+5. If neither route provides a verified file, the resolver looks for the same recording in other configured catalogs. Try [Kevin MacLeod — Sneaky Snitch](https://soundcloud.com/kevinmacleodofficial/sneaky-snitch) with Incompetech enabled. An alternate source supplies its own license. A denied or ambiguous match is reported, and no unrelated recording is selected.
+
+## Other sources
+
+| Source | Available route |
+| --- | --- |
+| Bandcamp | Paste a canonical [track URL](https://benprunty.bandcamp.com/track/lanius-battle). The provider uses explicit free download formats. It prefers a compatible download such as MP3 320 for MP3 export and lossless FLAC for original mode. Store previews and purchases are excluded. There is no Bandcamp text search. |
+| Internet Archive | Use `ia: artist - title`, an item link or an exact file URL. The adapter checks original files, restriction flags and CC0 or CC BY terms. With a published SHA-1 it can use yt-dlp first, then guarded HTTPS. Both transfers verify the hash when present. Text discovery is limited to the netlabels collection. |
+| Audius | Use `audius: artist - title` or `audius:jaKgV`. The adapter requires availability, explicit download permission, positive download access and no gate or conditions. Only the download endpoint and approved validator hosts are used. |
+| Jamendo | The provider checks [download permission](https://developer.jamendo.com/v3.0/tracks) separately for each file. MP3 export prefers the service's MP3 file. Other formats prefer FLAC. |
+| Artist catalog | Configure `DirectAudio` with approved HTTPS files or full-length audio streams that the publisher permits you to save. The demo reads a JSON array from the local path specified by `MELODICORD_DIRECT_CATALOG`. Use `direct: artist - title` or paste a registered URL. |
+| Local and OpenSubsonic | Use a relative filename in your library or an account with download permission. |
+| iTunes, Spotify, MusicBrainz | Use the selected metadata as the matching reference. The resolver checks other sources for audio. |
+
+Example entry for a trusted artist catalog, with duration in milliseconds:
+
+```json
+[
+    {
+        "artist": "Kevin MacLeod",
+        "title": "Sneaky Snitch",
+        "milliseconds": 136552,
+        "url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Sneaky%20Snitch.mp3",
+        "license": "https://creativecommons.org/licenses/by/4.0/"
+    }
+]
+```
+
+Keep these URLs public and free of credentials. The Node media transport checks HTTPS hosts, public IPs and redirects at connection time. External yt-dlp handles its own networking for a fixed set of canonical site URLs. It runs without a shell, user configuration, third-party plugins or a generic extractor. Apply an outbound network policy to the child process in server deployments. Do not let end users supply executable paths, session files or catalog configuration.
+
+## Public adapter and extension points
+
+```js
+import { YtDlp } from 'melodicord';
+
+const yt = new YtDlp({ executable: 'yt-dlp' });
+console.log(await yt.diagnose());
+const rows = await yt.search('Kevin MacLeod Sneaky Snitch', { limit: 3 });
+if (rows[0]?.webpage_url) console.log(await yt.inspect(rows[0].webpage_url));
+```
+
+`inspect` exposes format IDs, extensions, available bitrates and kinds. For a known authorized file, `yt.openDownload(url, id, signal, report?)` returns a readable stream. Consume or destroy it. Use `music.download` for the integrated limits, matching, progress, conversion, tags, validation and cleanup. `yt.update(signal?)` explicitly requests an update of the standalone binary.
+
+Register a named `MetadataProvider` and `AudioProvider` with the same name for automatic matching. A provider can implement `loaders(track, format)` returning ordered `{ name, resolve(signal, report) }` entries for export. Without it the engine uses `resolve(track, signal, 'export')`. A link-only provider can set `linkOnly = true`. Custom providers must validate permission, the returned ID and their network destinations. Return `streamOnly: true` for playback-only streams.
 
 ## Tool selection
 
-| Project | License | Why used or not |
-| --- | --- | --- |
-| [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Unlicense source; official Windows bundle GPLv3+ | Separate optional executable for bounded public text search. No audio download flags, bundled binaries or configuration/cookies. |
-| [scdl](https://github.com/scdl-org/scdl) | GPL-2.0 | Current major release wraps yt-dlp; unnecessary additional Python CLI layer. |
-| [Cobalt](https://github.com/imputnet/cobalt) | AGPL-3.0 repository | A separate self-hosted HTTP service, not an in-process search adapter. |
-| [downcloud](https://github.com/yaaaarn/downcloud) | Could not independently verify at current repository | GitHub API returned 404 during verification; no dependency added. |
-| [scdlbot](https://scdlbot.readthedocs.io/) | MIT | Telegram bot that already wraps yt-dlp; would bring in an unrelated service and runtime. |
-
-| [soundcloud-api-ts](https://github.com/twin-paws/soundcloud-api-ts) | Public TypeScript client | Registered OAuth; useful for authorized catalog access, but not a source of export rights. |
-
-The SoundCloud adapter is an optional `MetadataProvider` and `AudioProvider`, layered on the existing `searchDownloadable` and `downloadOffer` entry points. No runtime npm package or architectural migration is required. For Linux containers install or mount the three executables in the image and put the program's output on a writable volume; network access to the approved sources is needed. No SoundCloud account is needed for search or the artist's external free files. No Linux/Docker verification is claimed here.
+| Source reviewed | Decision |
+| --- | --- |
+| [yt-dlp SoundCloud](https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/extractor/soundcloud.py), [Bandcamp](https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/extractor/bandcamp.py), [Archive](https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/extractor/archiveorg.py) | The extractors distinguish native downloads, free formats and original files. The adapter selects explicit formats and checks process exit even after receiving bytes. |
+| [scdl](https://github.com/scdl-org/scdl/blob/master/scdl/scdl.py) | Wraps yt-dlp with format filters, playlists and CLI error handling. Direct use of yt-dlp avoids another Python application. |
+| [scdloader](https://github.com/yurisum/scdloader/blob/master/scdl.py) | Uses best-audio selection, FFmpeg extraction and MP3 tagging. Melodicord needs a source-specific permission check before choosing a format. |
+| [cobalt](https://github.com/imputnet/cobalt/blob/main/api/src/processing/services/soundcloud.js) | Resolves transcodings and reports regional, paid and empty results. A separate service and its streaming policy are unnecessary here. |
+| [Audius extractor](https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/extractor/audius.py) and [Audius developer API](https://docs.audius.org/developers/introduction/overview/) | The extractor targets streaming. The adapter uses the API's download authorization and file endpoint. |

@@ -18,6 +18,7 @@ export interface MetadataProvider {
 }
 
 interface AudioInfo {
+    sha1?: string;
     source: string;
     id: string;
     license?: string;
@@ -36,6 +37,14 @@ export class AudioUnavailableError extends Error {
     name = 'AudioUnavailableError';
 }
 
+export interface AudioLoader {
+    name: string;
+    resolve(signal: AbortSignal, report: (message: string) => void): Promise<AudioSource | undefined>;
+}
+
 export interface AudioProvider {
+    readonly name?: string;
+    readonly linkOnly?: boolean;
+    loaders?(track: Track, format?: string): AudioLoader[];
     resolve(track: Track, signal?: AbortSignal, purpose?: AudioPurpose): Promise<AudioSource | undefined>;
 }

@@ -24,6 +24,13 @@ test('strict export rejects a preview advertised as the full recording and leave
         const result = await downloader.exportMP3(file, valid, new Metadata(), options, new AbortController().signal);
         assert.ok(result.size > 0);
         assert.deepEqual(await readdir(output), ['Short Track.mp3']);
+        const metadata = new Metadata();
+        for (const format of ['wav', 'flac', 'm4a', 'aac', 'ogg', 'opus']) {
+            const saved = await downloader.exportAudio(file, valid, metadata, { output, format }, new AbortController().signal);
+            assert.equal(saved.format, format);
+            assert.ok(Math.abs(saved.milliseconds - 1000) < 100);
+            assert.equal((await metadata.read(saved.path)).title, valid.title);
+        }
     } finally {
         await rm(dir, { recursive: true, force: true });
     }

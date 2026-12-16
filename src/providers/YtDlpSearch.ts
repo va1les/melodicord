@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { Readable } from 'node:stream';
+import { AudioUnavailableError } from './types';
 
 export interface SoundCloudMetadata {
     id: string;
@@ -25,6 +27,8 @@ export interface YtDlpSearchOptions {
 }
 
 const maxStdout = 1024 * 1024;
+const isolated = ['--ignore-config', '--no-plugin-dirs', '--no-remote-components', '--no-js-runtimes',
+    '--no-cache-dir', '--no-cookies-from-browser', '--no-progress', '--encoding', 'utf-8', '--quiet', '--no-warnings'];
 const maxStderr = 32 * 1024;
 const allowedEnv = new Set(['PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'TEMP', 'TMP',
     'TMPDIR', 'LANG', 'LC_ALL', 'LC_CTYPE']);
@@ -95,8 +99,8 @@ function run(executable: string, args: string[], timeoutMs: number, signal?: Abo
             done(error);
             child.kill();
         };
-        const onAbort = () => stop(signal?.reason ?? new Error('SoundCloud search cancelled.'));
-        const timer = setTimeout(() => stop(new Error('SoundCloud metadata lookup timed out.')), timeoutMs);
+        const onAbort = () => stop(signal?.reason ?? new Error('yt-dlp cancelled.'));
+        const timer = setTimeout(() => stop(new Error('yt-dlp timed out.')), timeoutMs);
         signal?.addEventListener('abort', onAbort, { once: true });
         child.stdout.on('data', (chunk: Buffer) => {
             if (finished) return;
@@ -113,14 +117,15 @@ function run(executable: string, args: string[], timeoutMs: number, signal?: Abo
         child.on('error', (error: NodeJS.ErrnoException) => {
             done(new Error(error.code === 'ENOENT'
                 ? 'yt-dlp executable not found. Configure the path to an installed executable.'
-                : 'Unable to start yt-dlp for SoundCloud metadata.'));
+                : 'Unable to start yt-dlp.'));
         });
         child.once('close', (code) => {
             if (finished) return;
             if (code !== 0) {
                 const stderr = Buffer.concat(diagnostics).toString('utf8');
                 const status = /\bHTTP Error (401|403|404|429|5\d\d)\b/i.exec(stderr)?.[1];
-                done(new Error(status ? 'SoundCloud metadata HTTP ' + status : 'yt-dlp SoundCloud metadata lookup failed.'));
+                done(new Error(status && args.includes('--flat-playlist') ? 'SoundCloud metadata HTTP ' + status
+                    : 'yt-dlp ' + failure(stderr)));
                 return;
             }
             done(undefined, Buffer.concat(chunks).toString('utf8'));
@@ -142,10 +147,8 @@ export async function searchSoundCloudMetadata(input: string, options: YtDlpSear
         || /^(?:[a-z][a-z0-9+.-]*:\/\/|(?:[\w.-]+\.)?soundcloud\.com\/|scsearch\d*:)/i.test(query)) return [];
     const count = Math.min(20, limit);
     const output = await run(executable, [
-        '--ignore-config', '--no-plugin-dirs', '--no-remote-components', '--no-js-runtimes',
-        '--no-cache-dir', '--no-cookies', '--no-cookies-from-browser', '--no-progress',
-        '--socket-timeout', '8', '--retries', '0', '--extractor-retries', '0',
-        '--encoding', 'utf-8', '--quiet', '--no-warnings', '--use-extractors', '^soundcloud:search$',
+        ...isolated, '--no-cookies', '--socket-timeout', '8', '--retries', '1', '--extractor-retries', '1',
+        '--use-extractors', '^soundcloud:search$',
         '--flat-playlist', '--simulate', '--skip-download', '--dump-single-json', '--',
         'scsearch' + count + ':' + query
     ], timeoutMs, signal);
@@ -165,4 +168,150 @@ export async function searchSoundCloudMetadata(input: string, options: YtDlpSear
         if (matches.length === count) break;
     }
     return matches;
+}
+
+export interface YtDlpOptions {
+    executable?: string;
+    /** Dedicated, application-provided SoundCloud cookie file for permitted original downloads. */
+    soundCloudCookies?: string;
+}
+
+export interface AudioFormat {
+    id: string;
+    ext: string;
+    bitrate?: number;
+    kind: 'original' | 'download' | 'stream' | 'preview' | 'protected' | 'derivative';
+}
+
+const bandcampDownloads = ['flac', 'falac', 'wav', 'aiff-lossless', 'mp3-320', 'mp3-v0', 'aac-hi', 'vorbis'];
+
+function target(input: string) {
+    const url = URL.parse(input);
+    if (!url || url.href !== input || url.protocol !== 'https:' || url.username || url.password || url.port || url.search || url.hash) {
+        throw new Error('Expected a public track URL.');
+    }
+    if (url.hostname === 'soundcloud.com' && /^\/[\w-]+\/[\w-]+$/.test(url.pathname)) return 'soundcloud';
+    if (/^[\w-]+\.bandcamp\.com$/.test(url.hostname) && /^\/track\/[\w-]+$/.test(url.pathname)) return 'bandcamp';
+    if (url.hostname === 'archive.org' && /^\/details\/[\w.-]+\/[^/]+\.(mp3|wav|flac|aiff?|ogg|m4a|opus|aac)$/i.test(url.pathname)
+        && !/[/\\\x00-\x1f]/.test(decodeURIComponent(url.pathname.split('/')[3]!))) return 'archive.org';
+    throw new Error('Unsupported yt-dlp track URL.');
+}
+
+function failure(stderr: string) {
+    const status = /HTTP Error (\d{3})/i.exec(stderr)?.[1];
+    if (status) return 'HTTP ' + status;
+    if (/DRM/i.test(stderr)) return 'DRM protected';
+    if (/timed out|timeout/i.test(stderr)) return 'network timeout';
+    if (/certificate|SSL/i.test(stderr)) return 'TLS verification failed';
+    if (/login|sign in|registered users/i.test(stderr)) return 'authorization required';
+    if (/requested format|no video formats/i.test(stderr)) return 'requested format unavailable';
+    if (/resolve|network|connection|name resolution/i.test(stderr)) return 'network error';
+    return 'extraction failed';
+}
+
+export class YtDlp {
+    private readonly executable: string;
+    constructor(private readonly options: YtDlpOptions = {}) {
+        this.executable = options.executable || 'yt-dlp';
+    }
+
+    search(query: string, options: Omit<YtDlpSearchOptions, 'executable'> = {}) {
+        return searchSoundCloudMetadata(query, { ...options, executable: this.executable });
+    }
+
+    async diagnose(signal?: AbortSignal) {
+        const version = await run(this.executable, [...isolated, '--version'], 10000, signal);
+        const names = await run(this.executable, [...isolated, '--list-extractors'], 15000, signal);
+        const available = new Set(names.toLowerCase().split(/\r?\n/));
+        return { version: version.trim(), extractors: ['soundcloud:search', 'soundcloud', 'archive.org', 'bandcamp', 'audius']
+            .filter(name => available.has(name)) };
+    }
+
+    async update(signal?: AbortSignal) {
+        await run(this.executable, ['--ignore-config', '--no-plugin-dirs', '--update'], 120000, signal);
+        return this.diagnose(signal);
+    }
+
+    private args(url: string) {
+        const provider = target(url);
+        const auth = provider === 'soundcloud' && this.options.soundCloudCookies
+            ? ['--cookies', this.options.soundCloudCookies] : ['--no-cookies'];
+        return [...isolated, ...auth, '--socket-timeout', '10', '--retries', '2', '--extractor-retries', '1',
+            '--no-playlist', '--use-extractors', '^' + provider.replace('.', '\\.') + '$'];
+    }
+
+    async inspect(url: string, signal?: AbortSignal) {
+        const output = await run(this.executable, [...this.args(url), '--simulate', '--dump-single-json', '--', url], 30000, signal);
+        let data: Record<string, unknown>;
+        try { data = JSON.parse(output); }
+        catch { throw new Error('Invalid yt-dlp recording response.'); }
+        if (!data.id || !Array.isArray(data.formats) || data.entries) throw new Error('Expected one yt-dlp recording.');
+        const provider = target(url);
+        const formats: AudioFormat[] = [];
+        for (const row of data.formats) {
+            const id = text(row?.format_id, 80);
+            if (!id || !/^[\w.-]+$/.test(id)) continue;
+            const label = id + ' ' + text(row.format_note, 100);
+            const kind = row.has_drm || data.has_drm ? 'protected'
+                : /preview|snippet|sample|excerpt/i.test(label) ? 'preview'
+                : provider === 'archive.org' ? row.format_note === 'original' ? 'original' : 'derivative'
+                : provider === 'bandcamp' ? bandcampDownloads.includes(id) && row.format_note && row.protocol === 'https'
+                    ? 'download' : 'stream'
+                : id === 'download' ? 'original' : 'stream';
+            formats.push({ id, kind, ext: text(row.ext, 12) ?? '?', bitrate: Number(row.abr) || undefined });
+        }
+        return { id: String(data.id), title: text(data.track ?? data.title, 500), artist: text(data.artist ?? data.uploader, 200),
+            album: text(data.album, 240), releaseDate: text(data.release_date, 8)?.replace(/^(\d{4})(\d\d)(\d\d)$/, '$1-$2-$3'),
+            duration: Number(data.duration) || undefined, formats };
+    }
+
+    async openDownload(url: string, id: string, signal: AbortSignal,
+        report: (message: string) => void = () => {}, preferred?: 'mp3' | 'wav' | 'm4a' | 'ogg') {
+        const info = await this.inspect(url, signal);
+        if (info.id !== id) throw new Error('yt-dlp recording ID changed.');
+        report(info.formats.map(f => f.id + ' ' + f.ext + ' (' + f.kind + ')').join(', ') || 'No formats.');
+        const available = bandcampDownloads.filter(key => info.formats.some(f => f.kind === 'download' && f.id === key));
+        const native = preferred && { mp3: 'mp3-320', wav: 'wav', m4a: 'falac', ogg: 'vorbis' }[preferred];
+        const selected = info.formats.find(f => f.kind === 'original')?.id ??
+            (native && available.includes(native) ? native : available[0]);
+        if (!selected) throw new AudioUnavailableError('No authorized download exposed by yt-dlp.');
+        const archive = target(url) === 'archive.org';
+        if (archive && decodeURIComponent(new URL(url).pathname.slice('/details/'.length)) !== id) {
+            throw new Error('Unexpected Archive file.');
+        }
+        const format = archive ? 'best[format_note=original]' : selected;
+        const args = [...this.args(url), '-f', format, '--no-part', '--no-continue', '--no-simulate',
+            '--fixup', 'never', '--downloader', 'native', '-o', '-'];
+        if (!archive) {
+            if (!/^\d+$/.test(id)) throw new Error('Invalid track ID.');
+            args.push('--match-filters', 'id=' + id);
+        }
+        signal.throwIfAborted();
+        const child = spawn(this.executable, [...args, '--', url], {
+            shell: false, windowsHide: true, env: childEnvironment(), stdio: ['ignore', 'pipe', 'pipe']
+        });
+        let diagnostic = '';
+        let spawnError: Error | undefined;
+        child.stderr.setEncoding('utf8').on('data', chunk => diagnostic = (diagnostic + chunk).slice(-4096));
+        child.on('error', () => spawnError = new Error('Cannot start yt-dlp.'));
+        const closed = new Promise<number | null>(resolve => child.once('close', resolve));
+        const stop = () => {
+            signal.removeEventListener('abort', stop);
+            if (child.exitCode === null && !child.killed) child.kill();
+        };
+        signal.addEventListener('abort', stop, { once: true });
+        const stream = Readable.from((async function* () {
+            try {
+                for await (const chunk of child.stdout) yield chunk;
+                const code = await closed;
+                signal.throwIfAborted();
+                if (spawnError) throw spawnError;
+                if (code !== 0) throw new Error('yt-dlp ' + failure(diagnostic));
+            } finally {
+                stop();
+            }
+        })(), { objectMode: false });
+        stream.once('close', stop);
+        return stream;
+    }
 }

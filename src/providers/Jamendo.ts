@@ -1,8 +1,9 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { Readable } from 'node:stream';
 import { openMedia, readJson, retryAfter } from '../audio/HTTP';
 import { Matcher } from '../Matcher';
 import { Track } from '../Track';
-import { AudioUnavailableError, type AudioProvider, type AudioPurpose, type MetadataProvider, type SearchOptions } from './types';
+import { AudioUnavailableError, type AudioLoader, type AudioProvider, type AudioPurpose, type MetadataProvider, type SearchOptions } from './types';
 
 interface Item {
     id: string;
@@ -79,15 +80,20 @@ export class Jamendo implements MetadataProvider, AudioProvider {
         return items.map(toTrack);
     }
 
-    private async getItem(id: string, signal?: AbortSignal) {
+    private async getItem(id: string, signal?: AbortSignal, audiodlformat = 'mp32') {
         if (!/^\d+$/.test(id)) throw new Error('Invalid Jamendo track ID.');
-        const [item] = await this.request({ id }, signal);
+        const [item] = await this.request({ id, audiodlformat }, signal);
         if (!item) throw new AudioUnavailableError('Jamendo track unavailable.');
         if (String(item.id) !== id) throw new Error('Unexpected Jamendo track ID.');
         return item;
     }
 
-    async resolve(track: Track, signal?: AbortSignal, purpose: AudioPurpose = 'playback') {
+    loaders(track: Track, format = 'mp3'): AudioLoader[] {
+        const formats = track.downloadAllowed === false ? ['mp32'] : format === 'mp3' ? ['mp32', 'flac'] : ['flac', 'mp32'];
+        return formats.map(name => ({ name, resolve: signal => this.resolve(track, signal, 'export', name) }));
+    }
+
+    async resolve(track: Track, signal?: AbortSignal, purpose: AudioPurpose = 'playback', format = 'mp32') {
         if (track.from === 'local') return;
         const streamOnly = purpose === 'playback';
         if (!streamOnly && track.from === this.name && track.downloadAllowed === false) {
@@ -99,7 +105,7 @@ export class Jamendo implements MetadataProvider, AudioProvider {
             const candidates = await this.search(track.author.name + ' ' + track.title, { signal });
             id = Matcher.match(track, candidates).id!;
         }
-        const item = await this.getItem(id, signal);
+        const item = await this.getItem(id, signal, format);
         if (!streamOnly && item.audiodownload_allowed !== true) throw new Error('Jamendo artist does not allow downloads.');
         const link = streamOnly ? item.audio : item.audiodownload;
         if (!link) throw new AudioUnavailableError('Jamendo audio unavailable for ' + purpose + '.');
@@ -108,11 +114,24 @@ export class Jamendo implements MetadataProvider, AudioProvider {
             url: item.shareurl || 'https://www.jamendo.com/track/' + id,
             async open(signal: AbortSignal) {
                 const response = await openMedia(new URL(link), ['jamendo.com'], signal);
-                if (!/^(audio\/|application\/octet-stream)/i.test(response.headers['content-type'] ?? '')) {
-                    response.destroy();
-                    throw new Error('Invalid Jamendo audio response.');
-                }
-                return response;
+                if (/^(audio\/|application\/octet-stream)/i.test(response.headers['content-type'] ?? '')) return response;
+                // Some Jamendo storage nodes label binary downloads as text/html.
+                return Readable.from((async function* () {
+                    let header = Buffer.alloc(0);
+                    let verified = false;
+                    for await (const chunk of response) {
+                        if (verified) { yield chunk; continue; }
+                        header = Buffer.concat([header, chunk]);
+                        if (header.length < 4) continue;
+                        if (!header.subarray(0, 3).equals(Buffer.from('ID3')) && !header.subarray(0, 4).equals(Buffer.from('fLaC'))
+                            && !(header[0] === 255 && (header[1]! & 0xe6) === 0xe2)) {
+                            throw new Error('Invalid Jamendo audio response.');
+                        }
+                        verified = true;
+                        yield header;
+                    }
+                    if (!verified) throw new Error('Empty Jamendo audio response.');
+                })(), { objectMode: false });
             }
         };
     }

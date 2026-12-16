@@ -4,6 +4,7 @@ import { Downloader, reportProgress, type AudioFile, type DownloadOptions } from
 import { DownloadDiscovery, type DownloadOffer } from './DownloadDiscovery';
 import { Metadata } from './Metadata';
 import { Matcher } from './Matcher';
+import { formats } from './audio/FFmpeg';
 import { MusicBrainz, type MusicBrainzOptions } from './providers/MusicBrainz';
 import { Jamendo } from './providers/Jamendo';
 import { Track } from './Track';
@@ -69,6 +70,9 @@ export class Melodicord extends EventEmitter<{
     }
 
     async search(query: string, options: SearchOptions = {}): Promise<SearchResults> {
+        if (!options.providers && !options.source && /^(?:(?:sc|soundcloud):|https:\/\/(?:www\.|m\.)?soundcloud\.com\/)/i.test(query)) {
+            options = { ...options, providers: 'soundcloud' };
+        }
         const { providers = options.source, mode, limit, signal, deduplicate = true } = options;
         if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) throw new RangeError('Invalid limit.');
         const all = mode ? mode === 'all' : Array.isArray(providers);
@@ -167,8 +171,8 @@ export class Melodicord extends EventEmitter<{
     }
 
     private acquire(track: Track, purpose: 'playback', signal: AbortSignal): Promise<AudioFile | Readable>;
-    private acquire(track: Track, purpose: 'cache' | 'export', signal: AbortSignal, maxBytes?: number): Promise<AudioFile>;
-    private acquire(track: Track, purpose: AudioPurpose, signal: AbortSignal, maxBytes?: number) {
+    private acquire(track: Track, purpose: 'cache', signal: AbortSignal): Promise<AudioFile>;
+    private acquire(track: Track, purpose: 'playback' | 'cache', signal: AbortSignal) {
         return this.withAudio(track, purpose, signal, async audio => {
             const info = { source: audio.source, id: audio.id, license: audio.license, url: audio.url };
             if (purpose === 'playback' && 'open' in audio && audio.streamOnly) {
@@ -180,7 +184,7 @@ export class Melodicord extends EventEmitter<{
                 track.audio = info;
                 return stream;
             }
-            const file = await this.downloader.downloadTrack(audio, signal, maxBytes, purpose);
+            const file = await this.downloader.downloadTrack(audio, signal, undefined, purpose);
             try {
                 signal.throwIfAborted();
                 track.audio = info;
@@ -211,7 +215,7 @@ export class Melodicord extends EventEmitter<{
 
     async download(track: Track, options: DownloadOptions) {
         const { timeout = 120000, bitrate = 192, format = 'mp3' } = options;
-        if (format !== 'mp3') throw new Error('Only MP3 export is supported.');
+        if (!formats.includes(format)) throw new Error('Unsupported audio format.');
         if (!options.output) throw new Error('An output directory is required.');
         if (options.onConflict !== undefined && !['error', 'unique', 'overwrite'].includes(options.onConflict)) {
             throw new RangeError('Invalid file conflict policy.');
@@ -219,16 +223,23 @@ export class Melodicord extends EventEmitter<{
         if (options.maxBytes !== undefined && (!Number.isSafeInteger(options.maxBytes) || options.maxBytes < 1)) {
             throw new RangeError('Invalid size limit.');
         }
-        if (![32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320].includes(bitrate)) {
-            throw new RangeError('Unsupported MP3 bitrate.');
+        if (!Number.isSafeInteger(bitrate) || bitrate < 8 || bitrate > 512 || (format === 'mp3'
+            && ![32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320].includes(bitrate))) {
+            throw new RangeError('Unsupported audio bitrate.');
         }
-        if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 2147483647) throw new RangeError('Invalid timeout.');
+        for (const ms of [timeout, options.transferTimeout ?? 60000]) {
+            if (!Number.isSafeInteger(ms) || ms < 1 || ms > 2147483647) throw new RangeError('Invalid timeout.');
+        }
         const deadline = AbortSignal.timeout(timeout);
         const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
-        const file = await this.acquire(track, 'export', signal, options.maxBytes);
-        reportProgress(options, 'downloaded');
+        const { file, source, info, attempts } = await this.discovery.obtain(track, options, signal);
         try {
-            return await this.downloader.exportMP3(file, track, this.metadata, options, signal);
+            track.audio = source;
+            const selected = new Track(track);
+            this.emit('audioReady', track, file.filename);
+            reportProgress(options, 'downloaded');
+            const result = await this.downloader.exportAudio(file, selected, this.metadata, options, signal, info);
+            return { ...result, attempts };
         } finally {
             await file.release();
         }

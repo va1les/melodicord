@@ -5,12 +5,31 @@ import { pipeline } from 'node:stream/promises';
 const input = (protocol = 'file') => ['-v', 'error', '-protocol_whitelist', protocol, '-format_whitelist',
     'aac,aiff,asf,flac,matroska,webm,mov,mp3,ogg,wav'];
 
-export async function encodeMP3(filename: string, output: string, bitrate: number, maxBytes: number, signal: AbortSignal, strict = false, copy = false) {
+const encoders = {
+    mp3: 'libmp3lame', wav: 'pcm_s24le', flac: 'flac', m4a: 'aac', aac: 'aac', ogg: 'libvorbis', opus: 'libopus'
+};
+export type AudioFormatName = keyof typeof encoders | 'original';
+export const formats = [...Object.keys(encoders), 'original'];
+export type Probe = Awaited<ReturnType<typeof probeAudio>>;
+
+export function originalFormat(info: Probe) {
+    const format = info.format?.split(',')[0];
+    if (format === 'mov') return 'm4a';
+    if (format === 'ogg' && info.codec === 'opus') return 'opus';
+    if (format === 'asf') return 'wma';
+    if (format === 'matroska') return 'mka';
+    if (format && ['mp3', 'ogg', 'aac', 'flac', 'wav', 'aiff'].includes(format)) return format;
+    throw new Error('Unsupported original audio format.');
+}
+
+export async function encodeAudio(filename: string, output: string, format: keyof typeof encoders,
+    bitrate: number, maxBytes: number, signal: AbortSignal, copy: boolean) {
     signal.throwIfAborted();
+    const codec = copy ? ['copy'] : [encoders[format]];
+    if (!copy && format !== 'wav' && format !== 'flac') codec.push('-b:a', bitrate + 'k');
     const child = spawn(process.env.MELODICORD_FFMPEG || 'ffmpeg', [
-        '-nostdin', '-n', ...input(), ...(strict ? ['-xerror'] : []), '-i', filename, '-map', '0:a:0', '-map_metadata', '-1',
-        '-c:a', ...(copy ? ['copy'] : ['libmp3lame', '-b:a', bitrate + 'k']), '-id3v2_version', '4',
-        '-fs', String(maxBytes + 1), '-f', 'mp3', output
+        '-nostdin', '-n', ...input(), '-xerror', '-i', filename, '-map', '0:a:0', '-map_metadata', '-1',
+        '-c:a', ...codec, '-fs', String(maxBytes + 1), output
     ], { windowsHide: true, signal, stdio: ['ignore', 'ignore', 'pipe'] });
 
     let message = '';
@@ -20,10 +39,31 @@ export async function encodeMP3(filename: string, output: string, bitrate: numbe
         child.on('error', error => failure = error);
         child.once('close', code => {
             if (signal.aborted) reject(signal.reason);
-            else if (failure || code !== 0) reject(failure ?? new Error(message.trim() || 'MP3 conversion failed.'));
+            else if (failure || code !== 0) reject(failure ?? new Error(message.trim() || 'Audio conversion failed.'));
             else resolve();
         });
     });
+}
+
+export async function validateAudio(filename: string, expected: number | undefined, signal: AbortSignal) {
+    const info = await probeAudio(filename, signal);
+    // Container duration can survive a truncated download. Count the decoded timeline as well.
+    const child = spawn(process.env.MELODICORD_FFMPEG || 'ffmpeg', [
+        '-nostdin', ...input(), '-xerror', '-i', filename, '-map', '0:a:0', '-progress', 'pipe:1', '-f', 'null', '-'
+    ], { windowsHide: true, signal, stdio: ['ignore', 'pipe', 'ignore'] });
+    let output = '';
+    child.stdout.setEncoding('utf8').on('data', chunk => output = (output + chunk).slice(-4096));
+    await new Promise<void>((resolve, reject) => {
+        child.once('error', reject);
+        child.once('close', code => code === 0 ? resolve() : reject(new Error('Audio decoding failed.')));
+    });
+    signal.throwIfAborted();
+    const milliseconds = Math.round(Number([...output.matchAll(/out_time_us=(\d+)/g)].at(-1)?.[1]) / 1000);
+    const reference = expected || (info.format !== 'aac' ? info.milliseconds : undefined);
+    if (!milliseconds || (reference && Math.abs(milliseconds - reference) > Math.min(3000, Math.max(150, reference * 0.02)))) {
+        throw new Error('Audio duration does not match the full recording.');
+    }
+    return { ...info, milliseconds };
 }
 
 export async function probeAudio(filename: string, signal?: AbortSignal) {

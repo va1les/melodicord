@@ -1,8 +1,24 @@
-import type { DownloadOptions } from './Downloader';
+import type { DownloadAttempt, DownloadOptions } from './Downloader';
+import { validateAudio } from './audio/FFmpeg';
 import type { Melodicord, MelodicordOptions } from './Melodicord';
 import { Track } from './Track';
 import { Matcher } from './Matcher';
-import { AudioUnavailableError, type AudioProvider, type MetadataProvider, type SearchOptions } from './providers/types';
+import { AudioUnavailableError, type AudioLoader, type AudioProvider, type MetadataProvider, type SearchOptions } from './providers/types';
+
+export class DownloadError extends AggregateError {
+    constructor(errors: unknown[], readonly attempts: DownloadAttempt[]) {
+        super(errors, 'No full recording available. ' + attempts.filter(a => a.status === 'failed')
+            .map(a => a.provider + '/' + a.loader + ' — ' + a.message).join(' | '));
+        this.name = 'DownloadError';
+    }
+}
+
+function describe(error: unknown) {
+    if (!(error instanceof Error)) return 'Provider failed.';
+    const code = (error.cause as NodeJS.ErrnoException)?.code ?? (error as NodeJS.ErrnoException).code;
+    return [error.message, code].filter(Boolean).join(' ').replace(/https?:\/\/\S+/gi, '[URL]')
+        .replace(/[\p{Cc}\p{Cf}]/gu, ' ').slice(0, 250);
+}
 
 export interface DownloadOffer {
     readonly source: string;
@@ -30,6 +46,97 @@ export class DownloadDiscovery {
     readonly #bindings = new WeakMap<DownloadOffer, { provider: AudioProvider; track: Track; source: string; id: string }>();
     constructor(private readonly host: Melodicord, private readonly options: MelodicordOptions,
         private readonly makeEngine: (options: MelodicordOptions) => Melodicord) {}
+
+    private async match(track: Track, provider: MetadataProvider, signal: AbortSignal) {
+        if (!track.author || !track.milliseconds) throw new AudioUnavailableError('Missing artist or duration for matching.');
+        const query = track.author.name + ' - ' + track.title;
+        const rows = await timed(deadline => provider.search(query, {
+            providers: provider.name, limit: 10, signal: deadline
+        }), signal);
+        const candidates = rows.filter(row => row.from === provider.name && row.artists?.[0]?.name && row.milliseconds
+            && !/\b(preview|snippet|excerpt)\b/i.test(row.title)).map(row => new Track(row));
+        if (!candidates.length) throw new AudioUnavailableError('No matching full-length recordings found.');
+        const match = Matcher.match(track, candidates);
+        if (match.downloadAllowed === false && match.downloadAccess !== 'platform-button') {
+            throw new AudioUnavailableError('Matching recording has no download permission.');
+        }
+        return match;
+    }
+
+    async obtain(track: Track, options: DownloadOptions, signal: AbortSignal) {
+        const attempts: DownloadAttempt[] = [];
+        const errors: unknown[] = [];
+        const providers = this.host.audioProviders;
+        const primary = providers.filter(p => p.name === track.from);
+        const others = providers.filter(p => p.name !== track.from && !p.linkOnly);
+        const order = options.fallback === false || track.from === 'local'
+            ? providers.filter(p => p.name === track.from || !p.name) : [...primary, ...others];
+        for (const provider of order) {
+            signal.throwIfAborted();
+            const name = provider.name ?? provider.constructor.name;
+            const report = (loader: string, status: DownloadAttempt['status'], message: string) => {
+                const attempt = { provider: name, loader, status, message };
+                attempts.push(attempt);
+                try { options.onDebug?.({ ...attempt }); } catch { /* observer */ }
+            };
+            const failed = (loader: string, error: unknown) => {
+                signal.throwIfAborted();
+                errors.push(error);
+                report(loader, 'failed', describe(error));
+                if (!(error instanceof AudioUnavailableError)) this.host.emit('providerError', name, error);
+            };
+            const catalog = provider.name && this.host.metadataProviders.find(item => item.name === name);
+            let candidate = new Track(track);
+            if (catalog && name !== track.from) {
+                report('search', 'checking', 'Matching artist, title, version and duration');
+                try {
+                    candidate = await this.match(track, catalog, signal);
+                } catch (error) {
+                    failed('search', error);
+                    continue;
+                }
+            }
+            let loaders: AudioLoader[];
+            try {
+                loaders = provider.loaders?.(candidate, options.bitrate ? 'original' : options.format) ?? [
+                    { name: name === 'local' ? 'file' : 'provider', resolve: deadline => provider.resolve(candidate, deadline, 'export') }
+                ];
+                if (!loaders.length) throw new AudioUnavailableError('No eligible loader.');
+            } catch (error) {
+                failed('provider', error);
+                continue;
+            }
+            for (const loader of loaders) {
+                report(loader.name, 'checking', 'Resolving audio');
+                try {
+                    const audio = await timed(deadline => loader.resolve(deadline,
+                        message => report(loader.name, 'formats', message)), signal);
+                    if (!audio) throw new AudioUnavailableError('No authorized file available.');
+                    if ('open' in audio && audio.streamOnly) throw new AudioUnavailableError('Streaming only.');
+                    if (catalog && candidate.id && (audio.id !== candidate.id || audio.source !== name)) {
+                        throw new AudioUnavailableError('Resolved recording ID changed.');
+                    }
+                    const transfer = AbortSignal.any([signal, AbortSignal.timeout(options.transferTimeout ?? 60000)]);
+                    const file = await this.host.downloader.downloadTrack(audio, transfer, options.maxBytes, 'export', options.onTransfer);
+                    try {
+                        const info = await validateAudio(file.filename, track.milliseconds ?? candidate.milliseconds, signal);
+                        const source = { source: audio.source, id: audio.id, license: audio.license, url: audio.url };
+                        report(loader.name, 'selected', [info.codec, info.milliseconds + ' ms'].join(' '));
+                        return { file, source, info, attempts };
+                    } catch (error) {
+                        await file.release();
+                        throw error;
+                    }
+                } catch (error) {
+                    failed(loader.name, error);
+                }
+            }
+        }
+        signal.throwIfAborted();
+        if (errors.length === 1) throw errors[0];
+        if (!errors.length) throw new AudioUnavailableError('No audio provider configured.');
+        throw new DownloadError(errors, attempts);
+    }
 
     async searchDownloadable(query: string, options: SearchOptions = {}): Promise<DownloadableResults> {
         const { signal, limit = 10 } = options;
@@ -109,7 +216,7 @@ export class DownloadDiscovery {
         const binding = this.#bindings.get(offer);
         if (!binding) throw new AudioUnavailableError('Invalid download offer. Search again to select an audio file.');
         const scoped = this.makeEngine({ downloadDir: this.options.downloadDir, coverHosts: this.options.coverHosts,
-            audioProviders: [{ resolve: async (track, signal) => {
+            audioProviders: [{ name: binding.source, resolve: async (track, signal) => {
                 const source = await binding.provider.resolve(track,signal,'export');
                 if (!source || source.source !== binding.source || source.id !== binding.id ||
                     ('open' in source && source.streamOnly)) {
@@ -118,6 +225,6 @@ export class DownloadDiscovery {
                 return source;
             } }] });
         scoped.on('audioReady', (track, path) => this.host.emit('audioReady', track, path));
-        return scoped.download(new Track(binding.track), { ...options, verifyDuration: options.verifyDuration ?? true });
+        return scoped.download(new Track(binding.track), options);
     }
 }

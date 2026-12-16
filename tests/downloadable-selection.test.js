@@ -1,10 +1,54 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { mkdtemp, readdir, rm } = require('node:fs/promises');
+const { mkdtemp, readdir, readFile, rm } = require('node:fs/promises');
+const { createReadStream } = require('node:fs');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
-const { Melodicord } = require('melodicord');
+const { Melodicord, Track, DownloadError } = require('melodicord');
+
+test('automatic export reports failures, rejects short audio and ambiguous alternatives, then verifies the original', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'melodicord-fallback-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const cache = join(dir, 'cache');
+    const output = join(dir, 'out');
+    const track = new Track({ from: 'main', id: 'song', title: 'Star', artists: [{ name: 'Group' }], milliseconds: 2000 });
+    for (const seconds of [1, 2]) {
+        execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=' + seconds, join(dir, seconds + '.flac')]);
+    }
+    const main = {
+        name: 'main', loaders: () => [
+            { name: 'first', async resolve() { throw new Error('HTTP 403'); } },
+            { name: 'second', async resolve() {
+                return { source: 'main', id: 'song', async open() { return createReadStream(join(dir, '1.flac')); } };
+            } }
+        ]
+    };
+    const fallback = {
+        name: 'other', async search() {
+            const song = { ...track, id: 'full', from: 'other' };
+            return [{ ...song, id: 'mix', version: 'slowed' }, song];
+        },
+        async resolve(item) {
+            assert.equal(item.id, 'full');
+            return { source: 'other', id: item.id, filename: join(dir, '2.flac') };
+        }
+    };
+    const ambiguous = { ...fallback, name: 'uncertain', async search() {
+        return ['one', 'two'].map(id => ({ ...track, from: this.name, id }));
+    } };
+    const m = new Melodicord({ downloadDir: cache, metadataProviders: [ambiguous, fallback],
+        audioProviders: [main, ambiguous, fallback] });
+    const settings = { output, format: 'original' };
+    await assert.rejects(m.download(track, { ...settings, fallback: false }), error =>
+        error instanceof DownloadError && error.errors.length === 2 && /403/.test(error.message));
+    const file = await m.download(track, settings);
+    assert.deepEqual(file.attempts.filter(a => a.status === 'failed').map(a => a.loader), ['first', 'second', 'search']);
+    assert.equal(file.audio.source, 'other');
+    assert.equal(file.format, 'flac');
+    assert.deepEqual(await readFile(file.path), await readFile(join(dir, '2.flac')));
+    assert.deepEqual(await readdir(cache), []);
+});
 
 test('discovery keeps exact offers, excludes a remix, rejects forged offers and never falls back on a selected download', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'melodicord-bound-export-'));

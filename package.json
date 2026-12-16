@@ -9,6 +9,8 @@
         "typecheck": "tsc --noEmit",
         "test": "npm run build && node --test",
         "demo": "npm run build && node --env-file-if-exists=.env examples/search.mjs",
+        "diagnose": "npm run demo -- --diagnose",
+        "update:yt-dlp": "npm run demo -- --update-yt-dlp",
         "prepack": "npm run build"
     },
     "keywords": [

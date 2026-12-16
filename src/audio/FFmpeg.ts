@@ -5,10 +5,10 @@ import { pipeline } from 'node:stream/promises';
 const input = (protocol = 'file') => ['-v', 'error', '-protocol_whitelist', protocol, '-format_whitelist',
     'aac,aiff,asf,flac,matroska,webm,mov,mp3,ogg,wav'];
 
-export async function encodeMP3(filename: string, output: string, bitrate: number, maxBytes: number, signal: AbortSignal) {
+export async function encodeMP3(filename: string, output: string, bitrate: number, maxBytes: number, signal: AbortSignal, strict = false) {
     signal.throwIfAborted();
     const child = spawn('ffmpeg', [
-        '-nostdin', '-n', ...input(), '-i', filename, '-map', '0:a:0', '-map_metadata', '-1',
+        '-nostdin', '-n', ...input(), ...(strict ? ['-xerror'] : []), '-i', filename, '-map', '0:a:0', '-map_metadata', '-1',
         '-c:a', 'libmp3lame', '-b:a', bitrate + 'k', '-id3v2_version', '4',
         '-fs', String(maxBytes + 1), '-f', 'mp3', output
     ], { windowsHide: true, signal, stdio: ['ignore', 'ignore', 'pipe'] });

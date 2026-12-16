@@ -8,7 +8,7 @@ import { Transform } from 'node:stream';
 import type { AudioSource, AudioStream } from './providers/types';
 import type { Track } from './Track';
 import type { Metadata, MetadataOptions } from './Metadata';
-import { encodeMP3 } from './audio/FFmpeg';
+import { encodeMP3, getDuration } from './audio/FFmpeg';
 
 export interface DownloadOptions {
     output: string;
@@ -20,6 +20,8 @@ export interface DownloadOptions {
     metadata?: boolean;
     cover?: boolean | string | Buffer;
     requireCover?: boolean;
+    /** Reject undecodable or truncated exports and compare with known recording duration. */
+    verifyDuration?: boolean;
     onConflict?: 'error' | 'unique' | 'overwrite';
 }
 
@@ -90,7 +92,14 @@ export class Downloader {
         let coverError: string | undefined;
         await mkdir(output, { recursive: true });
         try {
-            await encodeMP3(file.filename, temporary, bitrate, maxBytes, signal);
+            await encodeMP3(file.filename, temporary, bitrate, maxBytes, signal, options.verifyDuration);
+            if (options.verifyDuration) {
+                const duration = await getDuration(temporary, signal);
+                const expected = track.milliseconds;
+                if (!duration || (expected && Math.abs(duration - expected) > Math.max(3000, expected * 0.02))) {
+                    throw new Error('Exported audio duration does not match the full recording.');
+                }
+            }
             if (options.cover || options.requireCover) {
                 if (typeof options.cover === 'string' || Buffer.isBuffer(options.cover)) tags.cover = options.cover;
                 else if (track.releaseMbid && /^[a-f\d-]{36}$/i.test(track.releaseMbid)) {

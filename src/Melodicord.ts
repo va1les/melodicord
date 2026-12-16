@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { Readable } from 'node:stream';
 import { Downloader, type AudioFile, type DownloadOptions } from './Downloader';
+import { DownloadDiscovery, type DownloadOffer } from './DownloadDiscovery';
 import { Metadata } from './Metadata';
 import { Matcher } from './Matcher';
 import { MusicBrainz, type MusicBrainzOptions } from './providers/MusicBrainz';
@@ -36,6 +37,7 @@ export class Melodicord extends EventEmitter<{
     readonly spotifyClient?: Spotify;
     readonly metadataProviders: MetadataProvider[];
     readonly audioProviders: AudioProvider[];
+    private readonly discovery: DownloadDiscovery;
 
     constructor(options: MelodicordOptions = {}) {
         super();
@@ -43,6 +45,7 @@ export class Melodicord extends EventEmitter<{
         this.metadata = new Metadata(options.coverHosts);
         this.metadataProviders = [...options.metadataProviders ?? []];
         this.audioProviders = [...options.audioProviders ?? []];
+        this.discovery = new DownloadDiscovery(this, options, opts => new Melodicord(opts));
 
         if (options.localDir) {
             const local = new Local(options.localDir, this.metadata);
@@ -122,6 +125,14 @@ export class Melodicord extends EventEmitter<{
         const results = Object.defineProperty(tracks, 'errors', { value: errors }) as SearchResults;
         this.emit('search', query, results);
         return results;
+    }
+
+    searchDownloadable(query: string, options?: SearchOptions) {
+        return this.discovery.searchDownloadable(query, options);
+    }
+
+    downloadOffer(offer: DownloadOffer, options: DownloadOptions) {
+        return this.discovery.downloadOffer(offer, options);
     }
 
     async candidates(track: Track, provider: string, signal?: AbortSignal) {

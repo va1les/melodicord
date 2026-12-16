@@ -37,15 +37,22 @@ npm.cmd ci
 npm.cmd run demo
 ```
 
-Run `ci` on first setup or when the lockfile changes. On macOS, Linux or in Command Prompt, use `npm ci` and `npm run demo` instead. The demo builds the package and starts [examples/search.mjs](examples/search.mjs). No `.env` or credentials are needed to try MusicBrainz:
+Run `ci` on first setup or when the lockfile changes. On macOS, Linux or in Command Prompt, use `npm ci` and `npm run demo` instead. The demo builds the package and starts [examples/search.mjs](examples/search.mjs).
 
-1. Enter `musicbrainz: isrc:QMNYZ1200002` to find Kimiko Ishizaka's *Goldberg Variations, Variatio 1*. MusicBrainz supplies metadata, not audio.
-2. For an offline audio test, put an MP3 you can use in `./music`, enter its relative filename, choose `1` and confirm with `y`. The export appears in `./downloads`; the original is kept. This step requires `ffmpeg` and `ffprobe` on PATH.
-3. For optional settings, copy [.env.example](.env.example) to `.env` (`Copy-Item .env.example .env` in PowerShell if `.env` doesn't already exist). Fill in only the services you want to test. Never commit or share the `.env` file.
+The demo starts in **downloadable files** mode. Spotify and MusicBrainz cards do not count as files. No API keys are needed:
 
-The demo lists configured sources before connecting. Enter an artist, title or `Artist - Title` for combined search. Use `musicbrainz: Bach`, `spotify: Miles`, `jamendo: Jazz` or `local: Artist` for one source. A relative filename stays local. MusicBrainz needs no key; Jamendo needs `JAMENDO_CLIENT_ID` and Spotify needs both client credentials. An unavailable music directory is skipped. Configuration does not prove connectivity: the first search checks the service and reports failures by source.
+1. Enter `Спутник - волк` for a full, CC0 MP3 from Internet Archive, or `incompetech: Sneaky Snitch` for the full CC BY 4.0 recording.
+2. Pick the number. If a recording has multiple sources, pick the exact source to save. Review the source page and license, then enter `y`. The export appears in `./downloads`; the original is kept.
+3. To check a track that is not available for export, use `all: Artist - Title`. For example, `all: NEWLIGHTCHILD - Rider` is a catalog search, not a promise of a file. You can also search one catalog with `musicbrainz:` or `spotify:`. A relative filename, e.g. `session.flac`, stays local.
+4. Enter `0` to search again or submit an empty query to exit.
 
-Results distinguish catalog metadata from known audio availability. Select a number, review the actual audio source and license, then enter `y` to export with a unique filename. The demo reads the saved tags back. Enter 0 to search again or an empty query to exit.
+A downloadable file, a store page, streaming audio and a metadata-only record are different results. Melodicord does not export previews or replace an unavailable original with a cover or remix. The Internet Archive adapter searches for releases and checks individual audio files; items without recognized open download permission are excluded. Incompetech is a separate catalog by Kevin MacLeod, not an all-music catalog. Keep the creator, source link and license attribution when using a track. The demo needs `ffmpeg` and `ffprobe` on PATH for audio export.
+
+For optional settings, copy [.env.example](.env.example) to `.env` only if you do not already have one. Leave keys blank for sources you do not use. Never commit or share the `.env` file. Jamendo needs `JAMENDO_CLIENT_ID`; Spotify requires both client credentials and a suitable account, and still supplies only metadata.
+
+`itunes: Artist - Title` looks up Apple storefront links only; nothing is purchased and no preview is saved. Set `ITUNES_COUNTRY` to a two-letter storefront country or `off` to disable those lookups. A listing does not prove a user's access or payment options.
+
+`OpenSubsonic` is an optional adapter for a library you control or your own collection on a compatible service. For the demo, set `OPEN_SUBSONIC_URL` to a trusted HTTPS server and supply `OPEN_SUBSONIC_API_KEY` or `OPEN_SUBSONIC_USERNAME` and `OPEN_SUBSONIC_PASSWORD`. Then use `subsonic: Artist - Title`. The server must support search and authorized original downloads. It is not a public catalog, and the Bandcamp beta was not tested with an account.
 
 ## Core
 
@@ -92,6 +99,26 @@ By default, search tries providers in order until one returns results. Select a 
 
 Combined text results alternate between providers up to `limit`, respecting each provider's page size. Duplicate ISRCs or source IDs are filtered by default. Album and playlist queries return a separate ordered collection, including repetitions, without the text limit. First-mode errors propagate. Combined search exposes partial failures in `tracks.errors` and rejects if failures leave no results. Pass `signal` to cancel.
 
+### Search for full files
+
+```js
+import { Incompetech, InternetArchive, Melodicord } from 'melodicord';
+
+const providers = [new InternetArchive(), new Incompetech()];
+const music = new Melodicord({ metadataProviders: providers, audioProviders: providers });
+const results = await music.searchDownloadable('Спутник - волк', { limit: 5 });
+const result = results.find(item => item.offers.length);
+if (!result) throw new Error('No full file found');
+
+// In an app, choose the exact offer after showing its source and license.
+const file = await music.downloadOffer(result.offers[0], {
+    output: './downloads', verifyDuration: true, onConflict: 'unique'
+});
+console.log(file.path);
+```
+
+Use `results.errors` to distinguish an offline source from a genuine miss. Download offers belong to the `Melodicord` instance that produced them; keep the original offer until selection. On export, the selected source and ID are rechecked, with no silent substitution from another provider. The original `search()` and `download()` interfaces are unchanged.
+
 ### MusicBrainz
 
 Use your application's name, version and public URL or email in the User-Agent. Each client serializes requests at [one per second](https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting). Reuse it across requests. Search accepts text, `isrc:GBAHT1600302`, a recording MBID, or a recording or release URL. `music.musicBrainz.getRecording(mbid)` returns one track and `getRelease(mbid)` returns album tracks with disc and track positions. If several releases exist, no particular album or cover is assumed. [MusicBrainz API](https://musicbrainz.org/doc/MusicBrainz_API)
@@ -126,6 +153,8 @@ console.log(await music.metadata.read(saved.path));
 ```
 
 `download` converts audio to a permanent MP3. The default bitrate is 192 kbps. A higher target bitrate cannot restore lost detail. Set `onConflict` to `'error'` (default, `EEXIST`), `'unique'` (adds ` (2)`, ` (3)`, etc.) or `'overwrite'` (explicit replacement only after encoding and tagging succeed). The first two policies use atomic hard links and require a supporting filesystem. Overwrite uses a same-directory rename and refuses to replace the input audio itself. Temporary inputs are released automatically. Set `timeout` in milliseconds (default 120000), `maxBytes` for input and output (default 100 MiB) or pass an AbortSignal as `signal`.
+
+Set `verifyDuration: true` to reject corrupt or truncated output and compare the saved audio with the expected recording duration, when known. The console demo enables it for downloads.
 
 Metadata defaults to enabled and covers to disabled. The same `Metadata` module reads and patches ID3 tags including album artist, release date, disc number, genre and ISRC. Use `releaseDate` for a full date, `genre` or `artist` for one or more strings. Legacy ID3v2.2/2.3 writes migrate readable common fields to ID3v2.4. Unrecognized legacy frames may not survive migration.
 

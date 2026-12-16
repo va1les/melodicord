@@ -93,6 +93,26 @@ export async function getDuration(filename: string, signal?: AbortSignal) {
     return (await probeAudio(filename, signal)).milliseconds;
 }
 
+export async function encodePreview(source: Readable, path: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const child = spawn(process.env.MELODICORD_FFMPEG || 'ffmpeg', [
+        '-nostdin', '-n', ...input('pipe'), '-probesize', '65536', '-analyzeduration', '500000',
+        '-i', 'pipe:0', '-map', '0:a:0', '-map_metadata', '-1', '-t', '30',
+        '-ac', '2', '-ar', '44100', '-c:a', 'libmp3lame', '-b:a', '128k', path
+    ], { windowsHide: true, signal, stdio: ['pipe', 'ignore', 'ignore'] });
+    // FFmpeg closes stdin at 30 seconds. Only detach this branch of the transfer.
+    const detach = () => source.unpipe(child.stdin);
+    child.stdin.on('error', detach);
+    child.stdin.once('close', detach);
+    child.on('error', detach);
+    const closed = new Promise<number | null>(resolve => child.once('close', resolve));
+    source.pipe(child.stdin);
+    if (await closed !== 0) throw new Error('Cannot create a preview from this stream.');
+    const milliseconds = await getDuration(path, signal);
+    if (!milliseconds || milliseconds > 30100) throw new Error('Invalid preview duration.');
+    return { path, milliseconds };
+}
+
 export function decode(source: string | Readable, seconds = 0) {
     const seek = ['-ss', String(seconds)];
     const args = typeof source === 'string'

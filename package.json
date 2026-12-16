@@ -1,7 +1,7 @@
 {
     "name": "melodicord",
     "version": "1.0.3",
-    "description": "Music metadata, local audio and optional Discord voice playback for Node.js.",
+    "description": "SoundCloud search, audio previews, downloads and optional Discord voice playback for Node.js.",
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
     "scripts": {
@@ -15,7 +15,7 @@
     },
     "keywords": [
         "music",
-        "spotify",
+        "soundcloud",
         "discord",
         "audio"
     ],

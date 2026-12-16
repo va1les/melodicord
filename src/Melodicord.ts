@@ -1,24 +1,20 @@
 import { EventEmitter } from 'node:events';
 import type { Readable } from 'node:stream';
-import { Downloader, reportProgress, type AudioFile, type DownloadOptions } from './Downloader';
+import { Downloader, reportProgress, type AudioFile, type AudioPreview, type DownloadOptions } from './Downloader';
 import { DownloadDiscovery, type DownloadOffer } from './DownloadDiscovery';
 import { Metadata } from './Metadata';
 import { Matcher } from './Matcher';
 import { formats } from './audio/FFmpeg';
-import { MusicBrainz, type MusicBrainzOptions } from './providers/MusicBrainz';
-import { Jamendo } from './providers/Jamendo';
+import { SoundCloud, type SoundCloudOptions } from './providers/SoundCloud';
 import { Track } from './Track';
 import { Local } from './providers/Local';
-import { Spotify, type SpotifyClientOptions } from './providers/Spotify';
 import { AudioUnavailableError, type AudioProvider, type AudioPurpose, type AudioSource,
     type MetadataProvider, type SearchOptions } from './providers/types';
 
 export type SearchResults = Track[] & { readonly errors: { provider: string; error: unknown }[] };
 
 export interface MelodicordOptions {
-    spotifyClient?: SpotifyClientOptions;
-    musicBrainz?: MusicBrainzOptions;
-    jamendo?: { clientId: string };
+    soundCloud?: SoundCloudOptions | false;
     coverHosts?: string[];
     localDir?: string;
     downloadDir?: string;
@@ -29,13 +25,12 @@ export interface MelodicordOptions {
 export class Melodicord extends EventEmitter<{
     search: [query: string, tracks: Track[]];
     audioReady: [track: Track, filename: string];
+    previewReady: [track: Track, preview: AudioPreview];
     providerError: [provider: string, error: unknown];
 }> {
     readonly downloader: Downloader;
     readonly metadata: Metadata;
-    readonly musicBrainz?: MusicBrainz;
-    readonly jamendo?: Jamendo;
-    readonly spotifyClient?: Spotify;
+    readonly soundCloud?: SoundCloud;
     readonly metadataProviders: MetadataProvider[];
     readonly audioProviders: AudioProvider[];
     private readonly discovery: DownloadDiscovery;
@@ -54,18 +49,11 @@ export class Melodicord extends EventEmitter<{
             this.audioProviders.push(local);
         }
 
-        if (options.spotifyClient) {
-            this.spotifyClient = new Spotify(options.spotifyClient);
-            this.metadataProviders.push(this.spotifyClient);
-        }
-        if (options.musicBrainz) {
-            this.musicBrainz = new MusicBrainz(options.musicBrainz);
-            this.metadataProviders.push(this.musicBrainz);
-        }
-        if (options.jamendo) {
-            this.jamendo = new Jamendo(options.jamendo);
-            this.metadataProviders.push(this.jamendo);
-            this.audioProviders.push(this.jamendo);
+        const soundCloud = options.soundCloud ?? (options.metadataProviders || options.audioProviders ? false : {});
+        if (soundCloud) {
+            this.soundCloud = new SoundCloud(soundCloud);
+            this.metadataProviders.push(this.soundCloud);
+            this.audioProviders.push(this.soundCloud);
         }
     }
 

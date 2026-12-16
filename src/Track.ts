@@ -82,8 +82,7 @@ export class Track implements TrackOptions {
         this.id = options.id;
         this.ids = { ...options.ids };
         if (options.id) this.ids[options.from] = options.id;
-        this.mbid = options.mbid ?? this.ids.musicbrainz;
-        if (this.mbid) this.ids.musicbrainz = this.mbid;
+        this.mbid = options.mbid;
         this.releaseMbid = options.releaseMbid;
         this.trackNumber = options.trackNumber;
         this.discNumber = options.discNumber;

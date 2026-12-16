@@ -1,4 +1,4 @@
-import type { DownloadAttempt, DownloadOptions } from './Downloader';
+import type { AudioPreview, DownloadAttempt, DownloadOptions } from './Downloader';
 import { validateAudio } from './audio/FFmpeg';
 import type { Melodicord, MelodicordOptions } from './Melodicord';
 import { Track } from './Track';
@@ -117,8 +117,16 @@ export class DownloadDiscovery {
                         throw new AudioUnavailableError('Resolved recording ID changed.');
                     }
                     const transfer = AbortSignal.any([signal, AbortSignal.timeout(options.transferTimeout ?? 60000)]);
-                    const file = await this.host.downloader.downloadTrack(audio, transfer, options.maxBytes, 'export', options.onTransfer);
+                    let previewReady = false;
+                    const notify = options.preview && 'open' in audio ? (clip: AudioPreview) => {
+                        previewReady = true;
+                        this.host.emit('previewReady', track, clip);
+                        return options.onPreview?.(clip);
+                    } : undefined;
+                    const file = await this.host.downloader.downloadTrack(audio, transfer, options.maxBytes, 'export',
+                        options.onTransfer, notify);
                     try {
+                        if (notify && !previewReady) report('preview', 'failed', 'Cannot decode a preview from this stream.');
                         const info = await validateAudio(file.filename, track.milliseconds ?? candidate.milliseconds, signal);
                         const source = { source: audio.source, id: audio.id, license: audio.license, url: audio.url };
                         report(loader.name, 'selected', [info.codec, info.milliseconds + ' ms'].join(' '));
@@ -225,6 +233,7 @@ export class DownloadDiscovery {
                 return source;
             } }] });
         scoped.on('audioReady', (track, path) => this.host.emit('audioReady', track, path));
+        scoped.on('previewReady', (track, clip) => this.host.emit('previewReady', track, clip));
         return scoped.download(new Track(binding.track), options);
     }
 }

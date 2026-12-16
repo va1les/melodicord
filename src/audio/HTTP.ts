@@ -4,25 +4,6 @@ import type { IncomingMessage } from 'node:http';
 import { isIP } from 'node:net';
 import ipaddr from 'ipaddr.js';
 
-export function retryAfter(headers: Headers) {
-    const value = headers.get('retry-after');
-    if (!value) return;
-    const seconds = /^\d+$/.test(value) ? Number(value) : Math.ceil((Date.parse(value) - Date.now()) / 1000);
-    if (Number.isFinite(seconds)) return Math.max(0, seconds);
-}
-
-export async function readJson<T>(response: Response): Promise<T> {
-    if (!response.body) throw new Error('Empty API response.');
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    for await (const chunk of response.body) {
-        size += chunk.length;
-        if (size > 8 * 1024 * 1024) throw new Error('API response too large.');
-        chunks.push(chunk);
-    }
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
-}
-
 export async function openMedia(url: URL, domains: string[], signal: AbortSignal, redirects = 3): Promise<IncomingMessage> {
     signal.throwIfAborted();
     if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hostname.startsWith('[') || isIP(url.hostname)

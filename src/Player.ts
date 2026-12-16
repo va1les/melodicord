@@ -46,12 +46,8 @@ export class Player extends EventEmitter<{
         });
     }
 
-    get spotifyClient() {
-        return this.core.spotifyClient;
-    }
-
-    search(query: string, options: SearchOptions | string[] = {}, limit?: number, market?: string) {
-        return this.core.search(query, Array.isArray(options) ? { limit, market } : options);
+    search(query: string, options: SearchOptions | string[] = {}, limit?: number) {
+        return this.core.search(query, Array.isArray(options) ? { limit } : options);
     }
 
     private cancelTimer(queue: Queue) {

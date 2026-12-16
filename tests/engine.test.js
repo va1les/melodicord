@@ -7,7 +7,7 @@ const { once } = require('node:events');
 const { mkdtemp, readdir, readFile, rm } = require('node:fs/promises');
 const { join, dirname } = require('node:path');
 const { tmpdir } = require('node:os');
-const { Track, Matcher, Melodicord, MusicBrainz, AudioUnavailableError } = require('melodicord');
+const { Track, Matcher, Melodicord, validateAudio, AudioUnavailableError } = require('melodicord');
 
 test('search preserves fallback order, reports partial errors and keeps playlist repetitions', async () => {
     const track = { id: 'song', title: 'Title', isrc: 'GBABC1234567' };
@@ -79,55 +79,6 @@ test('matching rejects alternate versions, title-only and ambiguous results', ()
     assert.equal(Matcher.score(new Track({ ...original, isrc: sameCode.isrc }), sameCode), 100);
 });
 
-test('MusicBrainz serializes concurrent searches and uses release-specific metadata', async t => {
-    const requests = [];
-    const id = '12345678-1234-1234-1234-123456789012';
-    const item = { id, title: 'Title', 'artist-credit': [{ name: 'Artist' }], length: 30000 };
-    t.mock.method(globalThis, 'fetch', async (url, init) => {
-        requests.push({ time: Date.now(), url: new URL(url) });
-        assert.match(init.headers['User-Agent'], /Demo\/1.*example.org/);
-        if (url.includes('/release/')) {
-            return Response.json({ id, title: 'Album', media: [{ position: 2, tracks: [{ position: 3, recording: item }] }] });
-        }
-        return Response.json({ recordings: [item] });
-    });
-    const client = new MusicBrainz({ appName: 'Demo', version: '1', contact: 'https://example.org' });
-    const [[song], [album]] = await Promise.all([client.search('Artist - Title'), client.getRelease(id)]);
-    assert.match(requests[0].url.searchParams.get('query'), /artist:"Artist" AND recording:"Title"/);
-    assert.ok(requests[1].time - requests[0].time >= 1000);
-    assert.equal(song.album, undefined);
-    assert.equal(album.releaseMbid, id);
-    assert.equal(album.discNumber, 2);
-    assert.equal(album.trackNumber, 3);
-});
-
-test('Jamendo checks permission before opening audio and separates playback from export', async t => {
-    const music = new Melodicord({ jamendo: { clientId: 'test' } });
-    const item = {
-        id: '24', name: 'Title', license_ccurl: 'https://creativecommons.org/licenses/by/4.0/',
-        audio: 'https://example.org/test.mp3', audiodownload_allowed: false, audiodownload: 'https://127.0.0.1/song'
-    };
-    const api = t.mock.method(globalThis, 'fetch', async () =>
-        Response.json({ headers: { status: 'success' }, results: [item] }));
-    const [denied] = await music.search('Title');
-    await assert.rejects(music.download(denied, { output: tmpdir() }), /does not allow/);
-    await assert.rejects(music.getAudio(denied), /does not allow/);
-    assert.equal(api.mock.callCount(), 1);
-    const stream = await music.resolveAudio(denied, 'playback');
-    assert.equal(stream.streamOnly, true);
-    await assert.rejects(music.downloader.downloadTrack(stream), /Streaming-only/);
-    item.audiodownload_allowed = true;
-    const [allowed] = await music.search('Title');
-    const audio = await music.resolveAudio(allowed, 'export');
-    assert.equal(audio.license, item.license_ccurl);
-    await assert.rejects(audio.open(new AbortController().signal), /Unapproved/);
-    item.audiodownload = '';
-    await assert.rejects(music.resolveAudio(allowed, 'export'), /unavailable/);
-    assert.ok(await music.resolveAudio(allowed, 'playback'));
-    item.audiodownload_allowed = false;
-    await assert.rejects(music.resolveAudio(allowed, 'export'), /does not allow/);
-});
-
 test('aborting export during transfer removes the partial file', async t => {
     const dir = await mkdtemp(join(tmpdir(), 'melodicord-abort-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
@@ -140,13 +91,44 @@ test('aborting export during transfer removes the partial file', async t => {
         } }]
     });
     const track = new Track({ from: 'test', title: 'Export' });
-    const pending = music.download(track, { output: dir, signal: controller.signal });
+    const pending = music.download(track, { output: dir, signal: controller.signal, preview: true });
     await once(stream, 'resume');
     stream.write('incomplete');
     controller.abort();
     await assert.rejects(pending, { name: 'AbortError' });
     assert.ok(stream.destroyed);
     assert.deepEqual(await readdir(dir), []);
+});
+
+test('preview plays before a single transfer finishes and is released on export', { timeout: 15000 }, async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'melodicord-preview-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const cache = join(dir, 'cache');
+    const source = join(dir, 'source.wav');
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=40', source]);
+    const bytes = await readFile(source);
+    const stream = new PassThrough();
+    let opens = 0;
+    const music = new Melodicord({ downloadDir: cache, audioProviders: [{ async resolve() {
+        return { source: 'test', id: 'song', async open() { opens++; return stream; } };
+    } }] });
+    const track = new Track({ from: 'test', title: 'Preview', milliseconds: 40000 });
+    const signal = AbortSignal.timeout(10000);
+    const ready = once(music, 'previewReady', { signal });
+    let notified;
+    const pending = music.download(track, { output: dir, signal, format: 'original', preview: true,
+        onPreview(clip) { notified = clip.path; } });
+    stream.write(bytes.subarray(0, -441000));
+    const [selected, clip] = await ready;
+    assert.equal(selected, track);
+    assert.equal(clip.path, notified);
+    assert.ok(Math.abs(clip.milliseconds - 30000) < 100);
+    assert.equal((await validateAudio(clip.path, 30000, signal)).codec, 'mp3');
+    stream.end(bytes.subarray(-441000));
+    const saved = await pending;
+    assert.equal(opens, 1);
+    assert.ok(bytes.equals(await readFile(saved.path)));
+    assert.deepEqual(await readdir(cache), []);
 });
 
 test('SoundCloud export falls back to the same artwork and replaces the old M4A cover', async t => {
@@ -230,8 +212,7 @@ test('MP3 export preserves the original, tags, cover and permanent file, even ac
         metadataProviders: [{ name: 'catalog', async search() { return [{ from: 'catalog', title: 'Весна' }]; } }]
     });
     const found = await combined.search('Свет - Весна', { mode: 'all' });
-    assert.deepEqual(found.map(item => item.from), ['catalog', 'local']);
-    assert.equal(found[1].playbackAvailable, true);
+    assert.deepEqual(found.map(item => item.from), ['catalog']);
 
     const copies = await Promise.all([1, 2].map(() => music.download(track, { ...options, onConflict: 'unique' })));
     assert.deepEqual(new Set(copies.map(item => item.path)), new Set([' (2).mp3', ' (3).mp3']

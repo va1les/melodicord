@@ -180,21 +180,17 @@ export interface AudioFormat {
     id: string;
     ext: string;
     bitrate?: number;
-    kind: 'original' | 'download' | 'stream' | 'preview' | 'protected' | 'derivative';
+    kind: 'original' | 'stream' | 'preview' | 'protected';
 }
-
-const bandcampDownloads = ['flac', 'falac', 'wav', 'aiff-lossless', 'mp3-320', 'mp3-v0', 'aac-hi', 'vorbis'];
 
 function target(input: string) {
     const url = URL.parse(input);
     if (!url || url.href !== input || url.protocol !== 'https:' || url.username || url.password || url.port || url.search || url.hash) {
         throw new Error('Expected a public track URL.');
     }
-    if (url.hostname === 'soundcloud.com' && /^\/[\w-]+\/[\w-]+$/.test(url.pathname)) return 'soundcloud';
-    if (/^[\w-]+\.bandcamp\.com$/.test(url.hostname) && /^\/track\/[\w-]+$/.test(url.pathname)) return 'bandcamp';
-    if (url.hostname === 'archive.org' && /^\/details\/[\w.-]+\/[^/]+\.(mp3|wav|flac|aiff?|ogg|m4a|opus|aac)$/i.test(url.pathname)
-        && !/[/\\\x00-\x1f]/.test(decodeURIComponent(url.pathname.split('/')[3]!))) return 'archive.org';
-    throw new Error('Unsupported yt-dlp track URL.');
+    if (url.hostname !== 'soundcloud.com' || !/^\/[\w-]+\/[\w-]+$/.test(url.pathname)) {
+        throw new Error('Unsupported yt-dlp track URL.');
+    }
 }
 
 function failure(stderr: string) {
@@ -223,7 +219,7 @@ export class YtDlp {
         const version = await run(this.executable, [...isolated, '--version'], 10000, signal);
         const names = await run(this.executable, [...isolated, '--list-extractors'], 15000, signal);
         const available = new Set(names.toLowerCase().split(/\r?\n/));
-        return { version: version.trim(), extractors: ['soundcloud:search', 'soundcloud', 'archive.org', 'bandcamp', 'audius']
+        return { version: version.trim(), extractors: ['soundcloud:search', 'soundcloud']
             .filter(name => available.has(name)) };
     }
 
@@ -233,11 +229,11 @@ export class YtDlp {
     }
 
     private args(url: string, publicOnly = false) {
-        const provider = target(url);
-        const auth = !publicOnly && provider === 'soundcloud' && this.options.soundCloudCookies
+        target(url);
+        const auth = !publicOnly && this.options.soundCloudCookies
             ? ['--cookies', this.options.soundCloudCookies] : ['--no-cookies'];
         return [...isolated, ...auth, '--socket-timeout', '10', '--retries', '2', '--extractor-retries', '1',
-            '--no-playlist', '--use-extractors', '^' + provider.replace('.', '\\.') + '$'];
+            '--no-playlist', '--use-extractors', '^soundcloud$'];
     }
 
     async inspect(url: string, signal?: AbortSignal, publicOnly = false) {
@@ -246,7 +242,6 @@ export class YtDlp {
         try { data = JSON.parse(output); }
         catch { throw new Error('Invalid yt-dlp recording response.'); }
         if (!data.id || !Array.isArray(data.formats) || data.entries) throw new Error('Expected one yt-dlp recording.');
-        const provider = target(url);
         const formats: AudioFormat[] = [];
         for (const row of data.formats) {
             const id = text(row?.format_id, 80);
@@ -254,9 +249,6 @@ export class YtDlp {
             const label = id + ' ' + (text(row.format_note, 100) ?? '');
             const kind = row.has_drm || data.has_drm ? 'protected'
                 : row.is_preview || data.is_preview || /preview|snipp|sample|excerpt/i.test(label) ? 'preview'
-                : provider === 'archive.org' ? row.format_note === 'original' ? 'original' : 'derivative'
-                : provider === 'bandcamp' ? bandcampDownloads.includes(id) && row.format_note && row.protocol === 'https'
-                    ? 'download' : 'stream'
                 : id === 'download' ? 'original' : 'stream';
             formats.push({ id, kind, ext: text(row.ext, 12) ?? '?', bitrate: Number(row.abr || row.tbr) || undefined });
         }
@@ -267,7 +259,6 @@ export class YtDlp {
 
     async openSoundCloudStream(url: string, id: string, milliseconds: number, signal: AbortSignal,
         report: (message: string) => void = () => {}) {
-        if (target(url) !== 'soundcloud') throw new Error('Expected a SoundCloud permalink.');
         const info = await this.inspect(url, signal, true);
         if (info.id !== id) throw new Error('SoundCloud recording ID changed.');
         if (!info.duration || !Number.isSafeInteger(milliseconds) || milliseconds <= 0 ||
@@ -284,30 +275,21 @@ export class YtDlp {
     }
 
     async openDownload(url: string, id: string, signal: AbortSignal,
-        report: (message: string) => void = () => {}, preferred?: 'mp3' | 'wav' | 'm4a' | 'ogg') {
+        report: (message: string) => void = () => {}) {
         const info = await this.inspect(url, signal);
         if (info.id !== id) throw new Error('yt-dlp recording ID changed.');
         report(info.formats.map(f => f.id + ' ' + f.ext + ' (' + f.kind + ')').join(', ') || 'No formats.');
-        const available = bandcampDownloads.filter(key => info.formats.some(f => f.kind === 'download' && f.id === key));
-        const native = preferred && { mp3: 'mp3-320', wav: 'wav', m4a: 'falac', ogg: 'vorbis' }[preferred];
-        const selected = info.formats.find(f => f.kind === 'original')?.id ??
-            (native && available.includes(native) ? native : available[0]);
+        const selected = info.formats.find(f => f.kind === 'original')?.id;
         if (!selected) throw new AudioUnavailableError('No authorized download exposed by yt-dlp.');
-        const archive = target(url) === 'archive.org';
-        if (archive && decodeURIComponent(new URL(url).pathname.slice('/details/'.length)) !== id) {
-            throw new Error('Unexpected Archive file.');
-        }
-        return this.transfer(url, id, archive ? 'best[format_note=original]' : selected, signal);
+        return this.transfer(url, id, selected, signal);
     }
 
     private transfer(url: string, id: string, format: string, signal: AbortSignal, publicOnly = false) {
         const args = [...this.args(url, publicOnly), '-f', format, '--no-part', '--no-continue', '--no-simulate',
             '--abort-on-unavailable-fragments', '--fragment-retries', '2',
             '--fixup', 'never', '--downloader', 'native', '-o', '-'];
-        if (target(url) !== 'archive.org') {
-            if (!/^\d+$/.test(id)) throw new Error('Invalid track ID.');
-            args.push('--match-filters', 'id=' + id);
-        }
+        if (!/^\d+$/.test(id)) throw new Error('Invalid track ID.');
+        args.push('--match-filters', 'id=' + id);
         signal.throwIfAborted();
         const child = spawn(this.executable, [...args, '--', url], {
             shell: false, windowsHide: true, env: childEnvironment(), stdio: ['ignore', 'pipe', 'pipe']

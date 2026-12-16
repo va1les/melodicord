@@ -3,7 +3,6 @@ import type { Track, TrackOptions } from '../Track';
 
 export interface SearchOptions {
     limit?: number;
-    market?: string;
     signal?: AbortSignal;
     providers?: string | string[];
     /** Alias for selecting one provider. providers takes precedence. */

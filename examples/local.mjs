@@ -6,7 +6,7 @@ import { Melodicord } from 'melodicord';
 if (!process.argv[2]) throw new Error('Usage: node examples/local.mjs <audio file>');
 
 const filename = resolve(process.argv[2]);
-const music = new Melodicord({ localDir: dirname(filename) });
+const music = new Melodicord({ localDir: dirname(filename), soundCloud: false });
 const [track] = await music.search(basename(filename));
 if (!track) throw new Error('Unsupported file extension.');
 

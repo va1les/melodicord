@@ -83,14 +83,14 @@ function hasSignature(bytes: Buffer, ext: string) {
 
 export class SoundCloud implements AudioProvider, MetadataProvider {
     readonly name = 'soundcloud';
-
     readonly ytDlp: YtDlp;
+    private readonly searches = new Map<string, { expires: number; tracks: TrackOptions[] }>();
 
     constructor(private readonly options: SoundCloudOptions = {}) {
         this.ytDlp = new YtDlp(options);
     }
 
-    private async info(url: string, parent?: AbortSignal) {
+    private async page(url: string, parent?: AbortSignal) {
         const deadline = AbortSignal.timeout(10_000);
         const signal = parent ? AbortSignal.any([parent,deadline]) : deadline;
         const response = await fetch(url,{ signal, redirect: 'error', headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'text/html' } });
@@ -114,7 +114,12 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
                 chunks.push(Buffer.from(value));
             }
         } finally { await reader.cancel().catch(() => undefined); }
-        const data = parsePage(Buffer.concat(chunks).toString('utf8'));
+        return Buffer.concat(chunks).toString('utf8');
+    }
+
+    private async info(url: string, signal?: AbortSignal) {
+        const html = await this.page(url, signal);
+        const data = html && parsePage(html);
         if (!data || permalink(data.permalink_url) !== url || data.public !== true || data.sharing === 'private'
             || data.policy === 'BLOCK' || data.policy === 'SNIP' || data.has_drm === true || data.drm === true) return;
         if ((typeof data.id !== 'number' && typeof data.id !== 'string') || !/^[1-9]\d{0,14}$/.test(String(data.id))) return;
@@ -143,27 +148,47 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
             audio: file ? { source: this.name, id, license, url } : undefined };
     }
 
+    private async links(query: string, limit: number, signal?: AbortSignal) {
+        const html = await this.page('https://soundcloud.com/search/sounds?q=' + encodeURIComponent(query), signal);
+        const links = new Set<string>();
+        for (const match of html?.matchAll(/<h2>\s*<a\s+href="(\/[\w-]+\/[\w-]+)"/gi) ?? []) {
+            const url = permalink('https://soundcloud.com' + match[1]);
+            if (url) links.add(url);
+            if (links.size === limit) break;
+        }
+        if (links.size) return [...links];
+        const rows = await searchSoundCloudMetadata(query, { executable: this.options.executable, signal, limit });
+        for (const row of rows) {
+            const url = permalink(row.webpage_url);
+            if (url) links.add(url);
+        }
+        return [...links].slice(0, limit);
+    }
+
     async search(query: string, { limit = 8, signal }: SearchOptions = {}): Promise<TrackOptions[]> {
+        signal?.throwIfAborted();
+        if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError('Invalid SoundCloud search limit.');
         const input = query.trim().replace(/^(?:soundcloud|sc):\s*/i, '');
-        if (!input || input.length > 240) return [];
+        if (!input || input.length > 240 || /[\p{Cc}]/u.test(input)) return [];
         const direct = permalink(input);
-        if (/^[a-z][\w+.-]*:\/\//i.test(input) && !direct) return [];
+        if (direct) {
+            const data = await this.info(direct, signal);
+            const track = data && this.toTrack(direct, data);
+            return track ? [track] : [];
+        }
+        if (/^(?:[a-z][\w+.-]*:\/\/|(?:[\w.-]+\.)?soundcloud\.com\/|scsearch\d*:)/i.test(input)) return [];
         const split = /^(.+?)\s+[-–—]\s+(.+)$/.exec(input);
         const lookup = split ? (split[1] + ' ' + split[2]) : input;
-        const maximum = Math.max(1, Math.min(8, limit));
-        const result = direct ? [] : await searchSoundCloudMetadata(lookup, {
-            executable: this.options.executable, signal, limit: maximum
-        });
-        const urls = direct ? [direct] : [...new Set(result.flatMap(row => {
-            const r = obj(row);
-            const url = permalink(r.webpage_url ?? r.url ?? r.original_url);
-            return url ? [url] : [];
-        }))].slice(0, maximum);
+        const maximum = Math.min(8, limit);
+        const cacheKey = maximum + ':' + input.toLowerCase();
+        const cached = this.searches.get(cacheKey);
+        if (cached && cached.expires > Date.now()) return structuredClone(cached.tracks);
+        const urls = await this.links(lookup, maximum, signal);
         const tracks: TrackOptions[] = [];
         let failure: unknown;
-        for (let i=0; i<urls.length; i+=3) {
-            const page = await Promise.allSettled(urls.slice(i,i+3).map(async url => {
-                const data = await this.info(url,signal);
+        for (let i = 0; i < urls.length; i += 4) {
+            const page = await Promise.allSettled(urls.slice(i, i + 4).map(async url => {
+                const data = await this.info(url, signal);
                 return data ? this.toTrack(url,data) : undefined;
             }));
             signal?.throwIfAborted();
@@ -172,11 +197,15 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
                 const row = result.value;
                 if (!row) continue;
                 const author = row.artists?.[0]?.name;
-                if (split && !direct && (!author || key(author) !== key(split[1]!) || key(row.title) !== key(split[2]!))) continue;
+                if (split && (!author || key(author) !== key(split[1]!) || key(row.title) !== key(split[2]!))) continue;
                 tracks.push(row);
             }
         }
         if (!tracks.length && failure) throw failure;
+        if (tracks.length && !failure) {
+            if (this.searches.size >= 64) this.searches.delete(this.searches.keys().next().value!);
+            this.searches.set(cacheKey, { expires: Date.now() + 60000, tracks: structuredClone(tracks) });
+        }
         return tracks;
     }
 

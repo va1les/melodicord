@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { Readable } = require('node:stream');
-const { SoundCloud, Track } = require('melodicord');
+const { Melodicord, SoundCloud, Track } = require('melodicord');
 const metadata = require('../dist/providers/YtDlpSearch.js');
 const http = require('../dist/audio/HTTP.js');
 
@@ -15,12 +15,33 @@ const publication = {
 const html = data => new Response('<script>window.__sc_hydration = ' +
     JSON.stringify([{hydratable:'sound',data}]) + ';</script>');
 
-test('uses SoundCloud search only and fetches the explicitly authorized author file, never a playback URL', async t => {
+test('default search uses public SoundCloud links, caches copies and rechecks access before playback', async t => {
+    const music = new Melodicord();
+    let policy = 'ALLOW';
+    const pages = t.mock.method(globalThis, 'fetch', async key => {
+        if (key === 'https://soundcloud.com/search/sounds?q=Gone%20Goose') {
+            return new Response('<h2><a href="/gonegoose/obviously">Obviously</a></h2>');
+        }
+        assert.equal(key, url);
+        return html({ ...publication, policy });
+    });
+    const [track] = await music.search('Gone Goose');
+    policy = 'BLOCK';
+    track.artists[0].name = 'changed';
+    const [cached] = await music.search('sc: Gone Goose');
+    assert.equal(cached.author.name, 'Gone Goose');
+    assert.equal(pages.mock.callCount(), 2);
+    await assert.rejects(music.resolveAudio(cached), /No audio provider/);
+    assert.equal(pages.mock.callCount(), 3);
+});
+
+test('falls back to yt-dlp search and fetches the explicitly authorized author file', async t => {
     const lookup = t.mock.method(metadata, 'searchSoundCloudMetadata', async (query) => {
         assert.equal(query, 'Gone Goose Obviously (Original Mix)');
         return [{webpage_url:url},{webpage_url:'https://example.net/fake/audio'}];
     });
     const pages = t.mock.method(globalThis, 'fetch', async key => {
+        if (key.startsWith('https://soundcloud.com/search/sounds?')) return new Response('<html></html>');
         assert.equal(key,url);
         return html(publication);
     });
@@ -47,7 +68,7 @@ test('uses SoundCloud search only and fetches the explicitly authorized author f
     for await(const chunk of sound) received.push(chunk);
     assert.deepEqual(Buffer.concat(received),mp3);
     assert.equal(lookup.mock.callCount(),1);
-    assert.equal(pages.mock.callCount(),3);
+    assert.equal(pages.mock.callCount(),4);
 });
 
 test('excludes private and restricted tracks, untrusted download hosts and unofficial permissions', async t => {

@@ -66,8 +66,7 @@ export class Metadata {
 
         if (/^[\\/]{2}/.test(input)) throw new Error('Network file paths are not allowed.');
         const stream = /^[a-z]+:\/\//i.test(input)
-            ? await openMedia(new URL(input), ['coverartarchive.org', 'archive.org', 'jamendo.com',
-                'i1.sndcdn.com', 'a1.sndcdn.com', ...this.coverHosts], limit)
+            ? await openMedia(new URL(input), ['i1.sndcdn.com', 'a1.sndcdn.com', ...this.coverHosts], limit)
             : createReadStream(input, { signal: limit });
         const chunks: Buffer[] = [];
         let size = 0;

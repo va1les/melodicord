@@ -1,4 +1,4 @@
-import { readdir, realpath, stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { getDuration } from '../audio/FFmpeg';
 import { Track } from '../Track';
@@ -7,6 +7,7 @@ import type { AudioProvider, MetadataProvider, SearchOptions } from './types';
 
 export class Local implements MetadataProvider, AudioProvider {
     readonly name = 'local';
+    readonly linkOnly = true;
     readonly directory: string;
 
     constructor(directory: string, private metadata = new Metadata()) {
@@ -27,30 +28,15 @@ export class Local implements MetadataProvider, AudioProvider {
         return filename;
     }
 
-    async search(query: string, { signal, limit = 10, providers, mode }: SearchOptions = {}) {
-        if (/^(https?:\/\/|spotify:|isrc:|jamendo:)/i.test(query)) return [];
-        if (/\.(aac|aiff?|flac|m4a|mp3|ogg|opus|wav|webm|wma)$/i.test(query)) {
-            return [await this.track(query, signal)];
-        }
-        if (mode !== 'all' && providers !== 'local' && !(Array.isArray(providers) && providers.includes('local'))) return [];
-
-        const terms = query.toLowerCase().split(/\s+-\s+/);
-        const matches: Track[] = [];
-        for (const entry of await readdir(this.directory, { withFileTypes: true })) {
-            signal?.throwIfAborted();
-            if (!entry.isFile() || !/\.(mp3|wav|flac|m4a|aac|ogg|opus)$/i.test(entry.name)) continue;
-            const tags = await this.metadata.read(await this.file(entry.name));
-            const fields = [entry.name, tags.title, ...tags.artists ?? []].join(' ').toLowerCase();
-            if (terms.every(term => fields.includes(term))) matches.push(await this.track(entry.name, signal, tags));
-            if (matches.length >= limit) break;
-        }
-        return matches;
+    async search(query: string, { signal }: SearchOptions = {}) {
+        if (/^https?:/i.test(query) || !/\.(aac|aiff?|flac|m4a|mp3|ogg|opus|wav|webm|wma)$/i.test(query)) return [];
+        return [await this.track(query, signal)];
     }
 
-    private async track(query: string, signal?: AbortSignal, knownTags?: Awaited<ReturnType<Metadata['read']>>) {
+    private async track(query: string, signal?: AbortSignal) {
         const filename = await this.file(query);
         const milliseconds = await getDuration(filename, signal);
-        const tags = knownTags ?? (/\.(mp3|wav|flac|m4a|aac|ogg|opus)$/i.test(filename) ? await this.metadata.read(filename) : undefined);
+        const tags = /\.(mp3|wav|flac|m4a|aac|ogg|opus)$/i.test(filename) ? await this.metadata.read(filename) : undefined;
         return new Track({
             id: query, title: tags?.title || parse(filename).name, from: 'local', milliseconds,
             artists: tags?.artists?.map(name => ({ name })), album: tags?.album, albumArtist: tags?.albumArtist,

@@ -5,8 +5,7 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { PassThrough, Readable } = require('node:stream');
 const { once } = require('node:events');
-const { setTimeout: delay } = require('node:timers/promises');
-const { Melodicord, Spotify, Track } = require('melodicord');
+const { Melodicord, Track } = require('melodicord');
 
 test('core import and metadata do not load Discord or invent missing artists', async () => {
     const core = new Melodicord({
@@ -52,59 +51,4 @@ test('stream cache shares work, releases once per user and removes partial files
     await assert.rejects(pending, { name: 'AbortError' });
     assert.ok(stream.destroyed);
     assert.deepEqual(await readdir(dir), []);
-});
-
-test('expired tokens are replaced once for concurrent callers', async t => {
-    let tokens = 0;
-    t.mock.method(globalThis, 'fetch', async () => Response.json({
-        access_token: String(++tokens), expires_in: 0.01
-    }));
-    const spotify = new Spotify({ clientId: 'id', clientSecret: 'secret' });
-    assert.equal(await spotify.getAccessToken(), '1');
-    await delay(20);
-    assert.deepEqual(await Promise.all([spotify.getAccessToken(), spotify.getAccessToken()]), ['2', '2']);
-});
-
-test('Spotify shares token refresh, retries 401 and short 429, and follows playlist pages', async t => {
-    const spotify = new Spotify({ clientId: 'id', clientSecret: 'secret', market: 'GB' });
-    let tokens = 0;
-    let attempts = 0;
-    const item = { id: 'song', name: 'Track', external_ids: { isrc: 'ISRC' } };
-    t.mock.method(globalThis, 'fetch', async (url, init) => {
-        if (url === 'https://accounts.spotify.com/api/token') {
-            assert.equal(init.body, 'grant_type=client_credentials');
-            assert.equal(init.headers.Authorization, 'Basic aWQ6c2VjcmV0');
-            return Response.json({ access_token: 'token' + ++tokens, expires_in: 3600 });
-        }
-        if (init.headers.Authorization === 'Bearer token1') return new Response(null, { status: 401 });
-        assert.equal(init.headers.Authorization, 'Bearer token2');
-        const { pathname, searchParams } = new URL(url);
-        if (pathname === '/v1/search') {
-            assert.equal(searchParams.get('market'), 'GB');
-            if (searchParams.get('q') === 'denied') return new Response(null, { status: 403 });
-            if (searchParams.get('q') === 'quota') {
-                return Response.json({ error: { reason: 'QUOTA_EXCEEDED' } }, {
-                    status: 429, headers: { 'Retry-After': '120' }
-                });
-            }
-            if (!attempts++) return new Response(null, { status: 429, headers: { 'Retry-After': '0' } });
-            return Response.json({ tracks: { items: [item] } });
-        }
-        if (!pathname.endsWith('/items')) return Response.json({ name: 'Collection' });
-        if (searchParams.has('offset')) return Response.json({ items: [{ item }] });
-        return Response.json({
-            items: [null, { item: null }, { item: { ...item, is_playable: false } }, { item }],
-            next: url + '&offset=4'
-        });
-    });
-
-    const results = await Promise.all([spotify.search('one'), spotify.search('two')]);
-    assert.equal(tokens, 2);
-    assert.equal(attempts, 3);
-    assert.equal(results[0][0].isrc, 'ISRC');
-    const tracks = await spotify.search('spotify:playlist:1234567890123456789012');
-    assert.equal(tracks.length, 2);
-    assert.equal(tracks[1].playlist.name, 'Collection');
-    await assert.rejects(spotify.search('denied'), { status: 403 });
-    await assert.rejects(spotify.search('quota'), { status: 429, retryAfter: 120 });
 });

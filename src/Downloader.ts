@@ -8,7 +8,12 @@ import { Transform } from 'node:stream';
 import type { AudioSource, AudioStream } from './providers/types';
 import type { Track } from './Track';
 import type { Metadata, MetadataOptions } from './Metadata';
-import { encodeAudio, formats, originalFormat, validateAudio, type AudioFormatName, type Probe } from './audio/FFmpeg';
+import { encodeAudio, encodePreview, formats, originalFormat, validateAudio, type AudioFormatName, type Probe } from './audio/FFmpeg';
+
+export interface AudioPreview {
+    path: string;
+    milliseconds: number;
+}
 
 export interface DownloadAttempt {
     provider: string;
@@ -23,6 +28,8 @@ export interface DownloadOptions {
     fallback?: boolean;
     onDebug?: (attempt: DownloadAttempt) => void;
     onTransfer?: (bytes: number) => void;
+    preview?: boolean;
+    onPreview?: (preview: AudioPreview) => void | Promise<void>;
     bitrate?: number;
     maxBytes?: number;
     timeout?: number;
@@ -140,11 +147,9 @@ export class Downloader {
             reportProgress(options, 'processed');
             if (options.cover || options.requireCover) {
                 if (typeof options.cover === 'string' || Buffer.isBuffer(options.cover)) tags.cover = options.cover;
-                else if (track.releaseMbid && /^[a-f\d-]{36}$/i.test(track.releaseMbid)) {
-                    tags.cover = 'https://coverartarchive.org/release/' + track.releaseMbid + '/front';
-                } else if (track.thumbnail?.startsWith('https://') && track.from !== 'spotify') {
+                else if (track.thumbnail?.startsWith('https://')) {
                     tags.cover = artwork(track.from, track.thumbnail);
-                } else if (track.from === 'local' || track.audio?.source === 'bandcamp') {
+                } else if (track.from === 'local') {
                     try {
                         tags.cover = (await metadata.read(file.filename)).cover;
                     } catch (error) {
@@ -179,7 +184,7 @@ export class Downloader {
     }
 
     async downloadTrack(audio: AudioSource, signal?: AbortSignal, maxBytes = 100 * 1024 * 1024, purpose = 'playback',
-        onTransfer?: DownloadOptions['onTransfer']): Promise<AudioFile> {
+        onTransfer?: DownloadOptions['onTransfer'], onPreview?: DownloadOptions['onPreview']): Promise<AudioFile> {
         if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError('Invalid size limit.');
         signal?.throwIfAborted();
         if ('filename' in audio) {
@@ -193,9 +198,13 @@ export class Downloader {
         if (audio.streamOnly) throw new Error('Streaming-only audio cannot be saved.');
         const key = purpose === 'export' ? randomUUID() : JSON.stringify([audio.source, audio.id, audio.sha1, purpose, maxBytes]);
         let download = this.downloads.get(key);
+        let reader: Promise<void> | undefined;
         if (!download) {
             const controller = new AbortController();
-            download = { controller, ready: this.save(audio, controller.signal, maxBytes, onTransfer), users: 0 };
+            const notify = purpose === 'export' && onPreview ? (preview: AudioPreview) => {
+                reader = Promise.resolve(onPreview(preview)).catch(() => {}).finally(() => { reader = undefined; });
+            } : undefined;
+            download = { controller, ready: this.save(audio, controller.signal, maxBytes, onTransfer, notify), users: 0 };
             this.downloads.set(key, download);
         }
 
@@ -210,7 +219,13 @@ export class Downloader {
             this.downloads.delete(key);
             entry.controller.abort();
             const filename = await entry.ready.catch(() => undefined);
-            if (filename) await rm(filename, { force: true });
+            if (!filename) return;
+            await rm(filename, { force: true });
+            if (onPreview && purpose === 'export') {
+                const clean = () => rm(filename + '.preview.mp3', { force: true });
+                if (reader && !signal?.aborted) void reader.then(clean).catch(() => {});
+                else await clean();
+            }
         };
 
         let onAbort: (() => void) | undefined;
@@ -229,7 +244,8 @@ export class Downloader {
         }
     }
 
-    private async save(audio: AudioStream, signal: AbortSignal, maxBytes: number, onTransfer?: DownloadOptions['onTransfer']) {
+    private async save(audio: AudioStream, signal: AbortSignal, maxBytes: number, onTransfer?: DownloadOptions['onTransfer'],
+        onPreview?: DownloadOptions['onPreview']) {
         const filename = join(this.downloadDir, randomUUID());
         const temporary = filename + '.part';
         await mkdir(this.downloadDir, { recursive: true, mode: 0o700 });
@@ -247,7 +263,19 @@ export class Downloader {
                     done(size > maxBytes ? new Error('Audio exceeds size limit.') : null, chunk);
                 }
             });
-            await pipeline(stream, limit, createWriteStream(temporary, { flags: 'wx', mode: 0o600 }), { signal });
+            const stop = new AbortController();
+            const preview = onPreview && encodePreview(limit, filename + '.preview.mp3', AbortSignal.any([signal, stop.signal]))
+                .then(clip => {
+                    if (!signal.aborted && !stop.signal.aborted) return onPreview(clip);
+                }).catch(() => {});
+            try {
+                await pipeline(stream, limit, createWriteStream(temporary, { flags: 'wx', mode: 0o600 }), { signal });
+            } catch (error) {
+                stop.abort();
+                throw error;
+            } finally {
+                await preview;
+            }
             signal.throwIfAborted();
             if (hash && hash.digest('hex') !== audio.sha1?.toLowerCase()) throw new Error('Audio checksum mismatch.');
             if (!(await stat(temporary)).size) throw new Error('Empty audio stream.');
@@ -255,6 +283,7 @@ export class Downloader {
             return filename;
         } catch (error) {
             await rm(temporary, { force: true });
+            if (onPreview) await rm(filename + '.preview.mp3', { force: true });
             throw error;
         }
     }

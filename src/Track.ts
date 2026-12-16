@@ -25,7 +25,7 @@ export interface TrackOptions {
     playbackAvailable?: boolean;
     downloadAllowed?: boolean;
     downloadFormat?: string;
-    downloadAccess?: 'publisher-file' | 'platform-button' | 'unavailable';
+    downloadAccess?: 'publisher-file' | 'platform-button' | 'public-stream' | 'unavailable';
     title: string;
     artists?: TrackAuthor[];
     album?: string;

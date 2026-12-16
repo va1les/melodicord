@@ -232,16 +232,16 @@ export class YtDlp {
         return this.diagnose(signal);
     }
 
-    private args(url: string) {
+    private args(url: string, publicOnly = false) {
         const provider = target(url);
-        const auth = provider === 'soundcloud' && this.options.soundCloudCookies
+        const auth = !publicOnly && provider === 'soundcloud' && this.options.soundCloudCookies
             ? ['--cookies', this.options.soundCloudCookies] : ['--no-cookies'];
         return [...isolated, ...auth, '--socket-timeout', '10', '--retries', '2', '--extractor-retries', '1',
             '--no-playlist', '--use-extractors', '^' + provider.replace('.', '\\.') + '$'];
     }
 
-    async inspect(url: string, signal?: AbortSignal) {
-        const output = await run(this.executable, [...this.args(url), '--simulate', '--dump-single-json', '--', url], 30000, signal);
+    async inspect(url: string, signal?: AbortSignal, publicOnly = false) {
+        const output = await run(this.executable, [...this.args(url, publicOnly), '--simulate', '--dump-single-json', '--', url], 30000, signal);
         let data: Record<string, unknown>;
         try { data = JSON.parse(output); }
         catch { throw new Error('Invalid yt-dlp recording response.'); }
@@ -251,18 +251,36 @@ export class YtDlp {
         for (const row of data.formats) {
             const id = text(row?.format_id, 80);
             if (!id || !/^[\w.-]+$/.test(id)) continue;
-            const label = id + ' ' + text(row.format_note, 100);
+            const label = id + ' ' + (text(row.format_note, 100) ?? '');
             const kind = row.has_drm || data.has_drm ? 'protected'
-                : /preview|snippet|sample|excerpt/i.test(label) ? 'preview'
+                : row.is_preview || data.is_preview || /preview|snipp|sample|excerpt/i.test(label) ? 'preview'
                 : provider === 'archive.org' ? row.format_note === 'original' ? 'original' : 'derivative'
                 : provider === 'bandcamp' ? bandcampDownloads.includes(id) && row.format_note && row.protocol === 'https'
                     ? 'download' : 'stream'
                 : id === 'download' ? 'original' : 'stream';
-            formats.push({ id, kind, ext: text(row.ext, 12) ?? '?', bitrate: Number(row.abr) || undefined });
+            formats.push({ id, kind, ext: text(row.ext, 12) ?? '?', bitrate: Number(row.abr || row.tbr) || undefined });
         }
         return { id: String(data.id), title: text(data.track ?? data.title, 500), artist: text(data.artist ?? data.uploader, 200),
             album: text(data.album, 240), releaseDate: text(data.release_date, 8)?.replace(/^(\d{4})(\d\d)(\d\d)$/, '$1-$2-$3'),
             duration: Number(data.duration) || undefined, formats };
+    }
+
+    async openSoundCloudStream(url: string, id: string, milliseconds: number, signal: AbortSignal,
+        report: (message: string) => void = () => {}) {
+        if (target(url) !== 'soundcloud') throw new Error('Expected a SoundCloud permalink.');
+        const info = await this.inspect(url, signal, true);
+        if (info.id !== id) throw new Error('SoundCloud recording ID changed.');
+        if (!info.duration || !Number.isSafeInteger(milliseconds) || milliseconds <= 0 ||
+            Math.abs(info.duration * 1000 - milliseconds) > Math.min(3000, Math.max(150, milliseconds * 0.02))) {
+            throw new AudioUnavailableError('SoundCloud stream duration does not match the recording.');
+        }
+        const streams = info.formats.filter(f => f.kind === 'stream' && /^(hls|http|progressive)_/i.test(f.id)
+            && ['m4a', 'aac', 'mp3', 'opus', 'ogg'].includes(f.ext))
+            .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
+        const best = streams[0];
+        if (!best) throw new AudioUnavailableError('No full public SoundCloud stream.');
+        report(streams.map(f => f.id).join(', ') + ' → ' + best.id);
+        return this.transfer(url, id, best.id, signal, true);
     }
 
     async openDownload(url: string, id: string, signal: AbortSignal,
@@ -279,10 +297,14 @@ export class YtDlp {
         if (archive && decodeURIComponent(new URL(url).pathname.slice('/details/'.length)) !== id) {
             throw new Error('Unexpected Archive file.');
         }
-        const format = archive ? 'best[format_note=original]' : selected;
-        const args = [...this.args(url), '-f', format, '--no-part', '--no-continue', '--no-simulate',
+        return this.transfer(url, id, archive ? 'best[format_note=original]' : selected, signal);
+    }
+
+    private transfer(url: string, id: string, format: string, signal: AbortSignal, publicOnly = false) {
+        const args = [...this.args(url, publicOnly), '-f', format, '--no-part', '--no-continue', '--no-simulate',
+            '--abort-on-unavailable-fragments', '--fragment-retries', '2',
             '--fixup', 'never', '--downloader', 'native', '-o', '-'];
-        if (!archive) {
+        if (target(url) !== 'archive.org') {
             if (!/^\d+$/.test(id)) throw new Error('Invalid track ID.');
             args.push('--match-filters', 'id=' + id);
         }

@@ -232,6 +232,7 @@ try {
                 if (offers.length) state = 'можно скачать: ' + [...new Set(offers.map(offer => safe(offer.source)))].join(', ');
                 else if (track.from === 'itunes') state = 'карточка магазина, не скачивание';
                 else if (track.downloadAccess === 'platform-button') state = 'оригинал требует проверки доступа';
+                else if (track.downloadAccess === 'public-stream') state = 'публичный поток, проверю при сохранении';
                 else if (track.downloadAllowed === true) state = 'источник предлагает файл';
                 else if (track.from === 'local') state = 'локальный файл';
                 else if (track.playbackAvailable) state = 'воспроизведение отдельно от экспорта';
@@ -261,7 +262,8 @@ try {
                 onDebug({ provider, loader, status, message }) {
                     if (status === 'checking') received = 0;
                     const prefix = '[' + safe(provider) + '/' + safe(loader) + '] ';
-                    if (status === 'checking') console.log(prefix + (loader === 'search'
+                    if (loader === 'yt-dlp/stream' && status === 'formats') console.log(prefix + 'Загрузка потока ' + safe(message));
+                    else if (status === 'checking') console.log(prefix + (loader === 'search'
                         ? 'Сверяю исполнителя, название, версию и длительность…' : 'Проверяю доступ к записи…'));
                     else if (status === 'failed' || debug) console.log(prefix + safe(message));
                 },

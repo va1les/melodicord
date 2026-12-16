@@ -56,7 +56,7 @@ For optional settings, copy [.env.example](.env.example) to `.env` only if you d
 
 ### SoundCloud
 
-Use `sc: Artist - Title`, `soundcloud: Artist - Title` or a public SoundCloud track URL. Selecting a result starts with that exact URL, tries the uploader's approved file and then checks other configured sources for the same recording. For a live example try `https://soundcloud.com/kevinmacleodofficial/sneaky-snitch`. For setup and the permission rules see the [download guide](docs/soundcloud.md).
+Use `sc: Artist - Title`, `soundcloud: Artist - Title` or a public SoundCloud track URL. Selecting a result checks the original file, publisher link and highest-bitrate full public stream for that exact recording before matching other sources. Try `sc: newlightchild` and select a song by number. The default output is MP3. Use `npm run demo -- --format=m4a` to keep AAC audio without re-encoding. See the [download guide](docs/soundcloud.md) for access requirements and limitations.
 
 Run `npm run diagnose` to check the executables, extractor list and live searches. It exits with a nonzero status if a configured check fails. Use `npm run demo -- --debug --format=flac` to see attempts, formats and transfer progress. For a standalone yt-dlp release, `npm run update:yt-dlp` explicitly invokes its built-in updater. Use the original package manager for package-managed copies.
 

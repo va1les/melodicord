@@ -57,7 +57,7 @@ export class DownloadDiscovery {
             && !/\b(preview|snippet|excerpt)\b/i.test(row.title)).map(row => new Track(row));
         if (!candidates.length) throw new AudioUnavailableError('No matching full-length recordings found.');
         const match = Matcher.match(track, candidates);
-        if (match.downloadAllowed === false && match.downloadAccess !== 'platform-button') {
+        if (match.downloadAllowed === false && match.downloadAccess !== 'platform-button' && match.downloadAccess !== 'public-stream') {
             throw new AudioUnavailableError('Matching recording has no download permission.');
         }
         return match;
@@ -171,7 +171,7 @@ export class DownloadDiscovery {
                         const group: DownloadableResult = { track, offers: [],
                             status: track.playbackAvailable ? 'stream-only' : 'metadata-only' };
                         batch.push(group);
-                        if (track.playlist || track.downloadAllowed === false) continue;
+                        if (track.playlist || (track.downloadAllowed === false && track.downloadAccess !== 'public-stream')) continue;
                         const expected = track.audio?.source ?? track.from;
                         const expectedId = track.audio?.id ?? track.ids[expected];
                         if (!expectedId) continue;

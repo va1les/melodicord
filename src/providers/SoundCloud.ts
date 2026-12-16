@@ -2,7 +2,7 @@ import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { openMedia } from '../audio/HTTP';
 import { Track, type TrackOptions } from '../Track';
-import { AudioUnavailableError, type AudioLoader, type AudioProvider, type MetadataProvider, type SearchOptions } from './types';
+import { AudioUnavailableError, type AudioLoader, type AudioProvider, type AudioPurpose, type MetadataProvider, type SearchOptions } from './types';
 import { searchSoundCloudMetadata, YtDlp, type YtDlpOptions } from './YtDlpSearch';
 
 export type SoundCloudOptions = YtDlpOptions;
@@ -123,7 +123,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
 
     private toTrack(url: string, data: Row): TrackOptions | undefined {
         const id = String(data.id);
-        const title = removeDownload(tidy(data.title));
+        const title = removeDownload(tidy(data.title)).normalize('NFC');
         const artist = tidy(obj(data.publisher_metadata).artist) || tidy(obj(data.user).username);
         if (!title || !artist) return;
         const duration = Number(data.full_duration || data.duration);
@@ -139,7 +139,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
             releaseDate: /^\d{4}-\d{2}-\d{2}/.exec(date)?.[0],
             downloadAllowed: Boolean(file), downloadFormat: file?.ext, playbackAvailable: data.streamable === true,
             downloadAccess: file ? 'publisher-file' : data.downloadable === true && data.has_downloads_left === true
-                ? 'platform-button' : 'unavailable',
+                ? 'platform-button' : data.streamable === true && milliseconds ? 'public-stream' : 'unavailable',
             audio: file ? { source: this.name, id, license, url } : undefined };
     }
 
@@ -181,29 +181,43 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
     }
 
     loaders(track: Track): AudioLoader[] {
-        return [
-            { name: 'yt-dlp', resolve: async (signal, report) => {
+        const loaders: AudioLoader[] = [];
+        if (track.downloadAccess === 'platform-button' || track.downloadAllowed) {
+            loaders.push({ name: 'yt-dlp', resolve: async (signal, report) => {
                 const url = permalink(track.url);
                 if (!url || !track.id || track.from !== this.name) return;
                 const data = await this.info(url, signal);
                 if (!data || String(data.id) !== track.id || !track.milliseconds) {
                     throw new AudioUnavailableError('Missing, restricted or changed SoundCloud recording.');
                 }
-                if (data.downloadable !== true || data.has_downloads_left !== true) {
-                    const info = await this.ytDlp.inspect(url, signal);
-                    if (info.id !== track.id) throw new Error('SoundCloud recording changed.');
-                    report(info.formats.map(f => f.id + ' ' + f.ext + ' (' + f.kind + ')').join(', '));
-                    throw new AudioUnavailableError('SoundCloud has no enabled original download. Streaming alone does not permit export.');
-                }
+                if (data.downloadable !== true || data.has_downloads_left !== true) return;
                 const id = track.id;
                 return { source: this.name, id, url, license: tidy(data.license, 50),
                     open: (abort: AbortSignal) => this.ytDlp.openDownload(url, id, abort, report) };
-            } },
-            { name: 'publisher', resolve: signal => this.resolve(track, signal) }
-        ];
+            } });
+        }
+        if (track.downloadAllowed) loaders.push({ name: 'publisher', resolve: signal => this.publisher(track, signal) });
+        if (track.playbackAvailable) loaders.push({
+            name: 'yt-dlp/stream', resolve: (signal, report) => this.stream(track, signal, 'export', report)
+        });
+        return loaders;
     }
 
-    async resolve(track: Track, signal?: AbortSignal) {
+    private async stream(track: Track, signal?: AbortSignal, purpose?: AudioPurpose, report?: (message: string) => void) {
+        const url = permalink(track.url);
+        const { id, milliseconds } = track;
+        if (!url || !id || !milliseconds || track.from !== this.name || !track.playbackAvailable) return;
+        const data = await this.info(url, signal);
+        if (!data || String(data.id) !== id || data.streamable !== true) return;
+        return { source: this.name, id, url, license: tidy(data.license, 50), streamOnly: purpose === 'playback',
+            open: (abort: AbortSignal) => this.ytDlp.openSoundCloudStream(url, id, milliseconds, abort, report) };
+    }
+
+    async resolve(track: Track, signal?: AbortSignal, purpose: AudioPurpose = 'playback') {
+        return await this.publisher(track, signal) ?? this.stream(track, signal, purpose);
+    }
+
+    private async publisher(track: Track, signal?: AbortSignal) {
         if (track.from !== this.name || !track.id || !track.downloadAllowed) return;
         const url = permalink(track.url);
         if (!url) return;

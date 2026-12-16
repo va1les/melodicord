@@ -15,7 +15,7 @@ function fakeProcess() {
     return child;
 }
 
-test('yt-dlp selects only official downloads, enforces identity and rejects partial process output', async t => {
+test('yt-dlp file mode selects only official downloads, enforces identity and rejects partial process output', async t => {
     const yt = new YtDlp();
     const url = 'https://soundcloud.com/artist/song';
     const signal = new AbortController().signal;
@@ -44,6 +44,39 @@ test('yt-dlp selects only official downloads, enforces identity and rejects part
     await assert.rejects(yt.openDownload(url, '234', signal), /ID changed/);
     const stream = await yt.openDownload(url, '123', signal);
     await assert.rejects(stream.toArray(), /^Error: yt-dlp HTTP 403$/);
+    assert.equal(spawn.mock.callCount(), 4);
+});
+
+test('SoundCloud streams use the best full public audio, exclude previews and fail closed on missing fragments', async t => {
+    const yt = new YtDlp({ soundCloudCookies: 'unused.txt' });
+    const url = 'https://soundcloud.com/artist/song';
+    const signal = new AbortController().signal;
+    const formats = [
+        { format_id: 'hls_aac_320k_preview', ext: 'm4a', abr: 320 },
+        { format_id: 'hls_aac_256k', ext: 'm4a', abr: 256, has_drm: true }
+    ];
+    const spawn = t.mock.method(processModule, 'spawn', (_, args) => {
+        const child = fakeProcess();
+        assert.ok(args.includes('--no-cookies'));
+        assert.ok(!args.includes('unused.txt'));
+        queueMicrotask(() => {
+            if (args.includes('--simulate')) {
+                child.stdout.end(JSON.stringify({ id: '123', duration: 97.36, formats }));
+            } else {
+                assert.equal(args[args.indexOf('-f') + 1], 'hls_aac_160k');
+                assert.ok(args.includes('--abort-on-unavailable-fragments'));
+                assert.ok(args.includes('id=123'));
+                child.stdout.end('bytes');
+            }
+            child.emit('close', 0);
+        });
+        return child;
+    });
+    await assert.rejects(yt.openSoundCloudStream(url, '123', 97358, signal), /No full public/);
+    formats.push({ format_id: 'hls_aac_96k', ext: 'm4a', abr: 96 }, { format_id: 'hls_aac_160k', ext: 'm4a', abr: 160 });
+    await assert.rejects(yt.openSoundCloudStream(url, '123', 180000, signal), /duration/);
+    const stream = await yt.openSoundCloudStream(url, '123', 97358, signal);
+    assert.equal(Buffer.concat(await stream.toArray()).toString(), 'bytes');
     assert.equal(spawn.mock.callCount(), 4);
 });
 

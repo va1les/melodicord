@@ -43,6 +43,14 @@ export function reportProgress(options: DownloadOptions, stage: Parameters<NonNu
     try { options.onProgress?.(stage); } catch { /* observers must not interrupt an export */ }
 }
 
+function artwork(source: string, thumbnail: string) {
+    if (source !== 'soundcloud') return thumbnail;
+    const match = /^(https:\/\/(?:i1|a1)\.sndcdn\.com\/artworks-[\w-]+)-large\.(jpe?g|png)$/i.exec(thumbnail);
+    if (!match) return thumbnail;
+    const [, base, ext] = match;
+    return [base + '-original.' + ext, base + '-t1080x1080.jpg', base + '-t500x500.jpg', thumbnail];
+}
+
 function outputName(track: Track) {
     const name = [track.author?.name, track.title].filter(Boolean).join(' - ')
         .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim().replace(/^\.+/, '');
@@ -135,7 +143,7 @@ export class Downloader {
                 else if (track.releaseMbid && /^[a-f\d-]{36}$/i.test(track.releaseMbid)) {
                     tags.cover = 'https://coverartarchive.org/release/' + track.releaseMbid + '/front';
                 } else if (track.thumbnail?.startsWith('https://') && track.from !== 'spotify') {
-                    tags.cover = track.thumbnail;
+                    tags.cover = artwork(track.from, track.thumbnail);
                 } else if (track.from === 'local' || track.audio?.source === 'bandcamp') {
                     try {
                         tags.cover = (await metadata.read(file.filename)).cover;

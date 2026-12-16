@@ -149,6 +149,32 @@ test('aborting export during transfer removes the partial file', async t => {
     assert.deepEqual(await readdir(dir), []);
 });
 
+test('SoundCloud export falls back to the same artwork and replaces the old M4A cover', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'melodicord-cover-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const filename = join(dir, 'input.m4a');
+    const image = size => execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=' + size,
+        '-frames:v', '1', '-c:v', 'png', '-f', 'image2pipe', 'pipe:1']);
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=1', filename]);
+    const music = new Melodicord();
+    await music.metadata.write(filename, { cover: image('32x32') });
+    const larger = image('128x128');
+    const paths = [];
+    t.mock.method(require('../dist/audio/HTTP.js'), 'openMedia', async url => {
+        paths.push(url.pathname);
+        if (paths.length === 1) throw new Error('Media HTTP 404');
+        return [larger];
+    });
+    const track = new Track({ from: 'soundcloud', title: 'Song', milliseconds: 1000,
+        thumbnail: 'https://i1.sndcdn.com/artworks-abc-123-large.jpg' });
+    const saved = await music.downloader.exportAudio({ filename, async release() {} }, track, music.metadata,
+        { output: dir, format: 'original', requireCover: true }, new AbortController().signal);
+    assert.deepEqual(paths, ['/artworks-abc-123-original.jpg', '/artworks-abc-123-t1080x1080.jpg']);
+    const { common } = await (await import('music-metadata')).parseFile(saved.path);
+    assert.equal(common.picture.length, 1);
+    assert.ok(larger.equals(common.picture[0].data));
+});
+
 test('MP3 export preserves the original, tags, cover and permanent file, even across cleanup', async t => {
     const dir = await mkdtemp(join(tmpdir(), 'melodicord-mp3-'));
     t.after(() => rm(dir, { recursive: true, force: true }));

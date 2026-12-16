@@ -65,7 +65,6 @@ const music = new Melodicord({
     localDir: hasLocal ? directory : undefined,
     metadataProviders: [...itunes, ...fileProviders, soundcloud, bandcamp],
     audioProviders: [...fileProviders, soundcloud, bandcamp],
-    coverHosts: ['i1.sndcdn.com', 'a1.sndcdn.com'],
     musicBrainz: {
         appName: 'Melodicord', version: '1.0.3',
         contact: env.MUSICBRAINZ_CONTACT || 'https://github.com/va1les/melodicord'

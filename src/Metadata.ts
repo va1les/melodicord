@@ -15,7 +15,7 @@ export interface MetadataOptions {
     discNumber?: number;
     genre?: string | string[];
     isrc?: string;
-    cover?: string | Buffer;
+    cover?: string | Buffer | readonly string[];
 }
 
 const maxCover = 5 * 1024 * 1024;
@@ -41,10 +41,24 @@ async function validateImage(data: Buffer, signal: AbortSignal) {
 export class Metadata {
     constructor(private coverHosts: string[] = []) {}
 
-    async cover(input: string | Buffer, signal?: AbortSignal) {
+    async cover(input: string | Buffer | readonly string[], signal?: AbortSignal) {
         const timeout = AbortSignal.timeout(15000);
         const limit = signal ? AbortSignal.any([signal, timeout]) : timeout;
         limit.throwIfAborted();
+        if (typeof input === 'string' || Buffer.isBuffer(input)) return this.loadCover(input, limit);
+        let failure: unknown = new Error('No cover available.');
+        for (const url of input) {
+            try {
+                return await this.loadCover(url, AbortSignal.any([limit, AbortSignal.timeout(5000)]));
+            } catch (error) {
+                limit.throwIfAborted();
+                failure = error;
+            }
+        }
+        throw failure;
+    }
+
+    private async loadCover(input: string | Buffer, limit: AbortSignal) {
         if (Buffer.isBuffer(input)) {
             if (input.length > maxCover) throw new Error('Cover exceeds 5 MiB.');
             return validateImage(input, limit);
@@ -52,7 +66,8 @@ export class Metadata {
 
         if (/^[\\/]{2}/.test(input)) throw new Error('Network file paths are not allowed.');
         const stream = /^[a-z]+:\/\//i.test(input)
-            ? await openMedia(new URL(input), ['coverartarchive.org', 'archive.org', 'jamendo.com', ...this.coverHosts], limit)
+            ? await openMedia(new URL(input), ['coverartarchive.org', 'archive.org', 'jamendo.com',
+                'i1.sndcdn.com', 'a1.sndcdn.com', ...this.coverHosts], limit)
             : createReadStream(input, { signal: limit });
         const chunks: Buffer[] = [];
         let size = 0;
@@ -109,7 +124,11 @@ export class Metadata {
         if (tags.isrc !== undefined) patch.isrcs = [tags.isrc];
         if (tags.cover !== undefined) {
             const front = await this.cover(tags.cover, signal);
-            patch.picture = [front, ...common.picture?.filter(item => item.type !== 'Cover (front)') ?? []];
+            // M4A covr entries have no picture type. Replace the first untyped cover on update.
+            const pictures = common.picture ?? [];
+            const untyped = format.container?.startsWith('M4A') && !pictures[0]?.type;
+            patch.picture = [front, ...pictures.filter((item, index) =>
+                item.type !== 'Cover (front)' && !(untyped && index === 0))];
         }
         signal?.throwIfAborted();
         await updateFile(filename, patch, { replaceId3: legacy });

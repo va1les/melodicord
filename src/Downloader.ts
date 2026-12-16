@@ -8,7 +8,7 @@ import { Transform } from 'node:stream';
 import type { AudioSource, AudioStream } from './providers/types';
 import type { Track } from './Track';
 import type { Metadata, MetadataOptions } from './Metadata';
-import { encodeMP3, getDuration } from './audio/FFmpeg';
+import { encodeMP3, getDuration, probeAudio } from './audio/FFmpeg';
 
 export interface DownloadOptions {
     output: string;
@@ -22,7 +22,14 @@ export interface DownloadOptions {
     requireCover?: boolean;
     /** Reject undecodable or truncated exports and compare with known recording duration. */
     verifyDuration?: boolean;
+    /** Keep compressed MP3 audio frames when the input is already a standalone MP3. */
+    preserveMP3?: boolean;
+    onProgress?: (stage: 'downloaded' | 'processed' | 'saved') => void;
     onConflict?: 'error' | 'unique' | 'overwrite';
+}
+
+export function reportProgress(options: DownloadOptions, stage: 'downloaded' | 'processed' | 'saved') {
+    try { options.onProgress?.(stage); } catch { /* observers must not interrupt an export */ }
 }
 
 function outputName(track: Track) {
@@ -87,12 +94,16 @@ export class Downloader {
         const tags: MetadataOptions = options.metadata === false ? {} : {
             title: track.title, artist: track.artists.length ? track.artists.map(artist => artist.name) : undefined,
             album: track.album, albumArtist: track.albumArtist, releaseDate: track.releaseDate,
-            trackNumber: track.trackNumber, discNumber: track.discNumber, genre: track.genres, isrc: track.isrc
+            trackNumber: track.trackNumber, discNumber: track.discNumber, genre: track.genres, isrc: track.isrc,
+            comment: track.audio?.source === 'soundcloud' && track.audio.url && track.audio.license
+                ? track.audio.license + ' | ' + track.audio.url : undefined
         };
         let coverError: string | undefined;
         await mkdir(output, { recursive: true });
         try {
-            await encodeMP3(file.filename, temporary, bitrate, maxBytes, signal, options.verifyDuration);
+            const original = options.preserveMP3 ? await probeAudio(file.filename, signal) : undefined;
+            const preservedAudio = original?.codec === 'mp3' && original.format === 'mp3';
+            await encodeMP3(file.filename, temporary, bitrate, maxBytes, signal, options.verifyDuration, preservedAudio);
             if (options.verifyDuration) {
                 const duration = await getDuration(temporary, signal);
                 const expected = track.milliseconds;
@@ -100,6 +111,7 @@ export class Downloader {
                     throw new Error('Exported audio duration does not match the full recording.');
                 }
             }
+            reportProgress(options, 'processed');
             if (options.cover || options.requireCover) {
                 if (typeof options.cover === 'string' || Buffer.isBuffer(options.cover)) tags.cover = options.cover;
                 else if (track.releaseMbid && /^[a-f\d-]{36}$/i.test(track.releaseMbid)) {
@@ -126,7 +138,8 @@ export class Downloader {
             const { size } = await stat(temporary);
             if (!size || size > maxBytes) throw new Error('Invalid MP3 size or size limit exceeded.');
             const path = await saveExport(temporary, file.filename, base, options.onConflict, signal);
-            return { path, size, bitrate, format: 'mp3' as const, audio: track.audio, coverError };
+            reportProgress(options, 'saved');
+            return { path, size, bitrate: preservedAudio ? (original?.bitrate ?? bitrate) : bitrate, preservedAudio, format: 'mp3' as const, audio: track.audio, coverError };
         } finally {
             await rm(temporary, { force: true });
         }

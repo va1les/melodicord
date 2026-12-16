@@ -8,6 +8,7 @@ export interface MetadataOptions {
     artist?: string | string[];
     album?: string;
     albumArtist?: string;
+    comment?: string;
     year?: number;
     releaseDate?: string;
     trackNumber?: number;
@@ -24,7 +25,7 @@ async function validateImage(data: Buffer, signal: AbortSignal) {
     const jpeg = data[0] === 255 && data[1] === 216 && data[2] === 255;
     if (!png && !jpeg) throw new Error('Expected a JPEG or PNG cover.');
 
-    const child = spawn('ffmpeg', [
+    const child = spawn(process.env.MELODICORD_FFMPEG || 'ffmpeg', [
         '-v', 'error', '-xerror', '-protocol_whitelist', 'pipe', '-max_pixels', '25000000',
         '-f', 'image2pipe', '-c:v', png ? 'png' : 'mjpeg', '-i', 'pipe:0', '-frames:v', '1', '-f', 'null', '-'
     ], { windowsHide: true, signal, stdio: ['pipe', 'ignore', 'ignore'] });
@@ -70,6 +71,7 @@ export class Metadata {
         return {
             title: common.title, artist: common.artist, artists: common.artists ?? (common.artist ? [common.artist] : undefined),
             album: common.album, albumArtist: common.albumArtist,
+            comment: common.comments?.find(item => !item.descriptor)?.text,
             year: common.year, releaseDate: common.date ?? common.releaseDate,
             trackNumber: common.trackNumber, discNumber: common.discNumber,
             genre: common.genres?.[0], genres: common.genres, isrc: common.isrcs?.[0],
@@ -89,6 +91,10 @@ export class Metadata {
             patch.artist = patch.artists.join(', ');
         }
         if (tags.album !== undefined) patch.album = tags.album;
+        if (tags.comment !== undefined) patch.comments = [
+            ...(tags.comment ? [{ text: tags.comment, language: 'eng', descriptor: '' }] : []),
+            ...(common.comments ?? []).filter(item => item.descriptor)
+        ];
         if (tags.albumArtist !== undefined) {
             patch.albumArtists = [tags.albumArtist];
             patch.albumArtist = tags.albumArtist;

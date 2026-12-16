@@ -24,6 +24,8 @@ export interface TrackOptions {
     license?: string;
     playbackAvailable?: boolean;
     downloadAllowed?: boolean;
+    downloadFormat?: string;
+    downloadAccess?: 'publisher-file' | 'platform-button' | 'unavailable';
     title: string;
     artists?: TrackAuthor[];
     album?: string;
@@ -59,6 +61,8 @@ export class Track implements TrackOptions {
     readonly license?: string;
     readonly playbackAvailable?: boolean;
     readonly downloadAllowed?: boolean;
+    readonly downloadFormat?: string;
+    readonly downloadAccess?: TrackOptions['downloadAccess'];
     readonly title: string;
     readonly artists: TrackAuthor[];
     readonly album?: string;
@@ -89,6 +93,8 @@ export class Track implements TrackOptions {
         this.license = options.license;
         this.playbackAvailable = options.playbackAvailable;
         this.downloadAllowed = options.downloadAllowed;
+        this.downloadFormat = options.downloadFormat;
+        this.downloadAccess = options.downloadAccess;
         this.title = options.title;
         this.artists = options.artists ?? [];
         this.album = options.album;

@@ -54,6 +54,10 @@ For optional settings, copy [.env.example](.env.example) to `.env` only if you d
 
 `OpenSubsonic` is an optional adapter for a library you control or your own collection on a compatible service. For the demo, set `OPEN_SUBSONIC_URL` to a trusted HTTPS server and supply `OPEN_SUBSONIC_API_KEY` or `OPEN_SUBSONIC_USERNAME` and `OPEN_SUBSONIC_PASSWORD`. Then use `subsonic: Artist - Title`. The server must support search and authorized original downloads. It is not a public catalog, and the Bandcamp beta was not tested with an account.
 
+### SoundCloud
+
+Use `sc: Artist - Title`, `soundcloud: Artist - Title` or a public SoundCloud track URL. Eligible results save a full author-published audio file; other results show why they cannot be exported. For yt-dlp setup, examples and supported author files see the [SoundCloud guide](docs/soundcloud.md).
+
 ## Core
 
 ```js

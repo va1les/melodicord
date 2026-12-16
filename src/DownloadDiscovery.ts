@@ -34,7 +34,8 @@ export class DownloadDiscovery {
     async searchDownloadable(query: string, options: SearchOptions = {}): Promise<DownloadableResults> {
         const { signal, limit = 10 } = options;
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError('Invalid result limit.');
-        const wanted = typeof options.providers === 'string' ? [options.providers] : options.providers;
+        const selectedProviders = options.providers ?? options.source;
+        const wanted = typeof selectedProviders === 'string' ? [selectedProviders] : selectedProviders;
         const selected = wanted ? [...new Set(wanted)].map(name => {
             const provider = this.host.metadataProviders.find(item => item.name === name);
             if (!provider) throw new Error('Unknown metadata provider: ' + name);

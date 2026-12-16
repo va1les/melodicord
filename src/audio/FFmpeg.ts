@@ -5,11 +5,11 @@ import { pipeline } from 'node:stream/promises';
 const input = (protocol = 'file') => ['-v', 'error', '-protocol_whitelist', protocol, '-format_whitelist',
     'aac,aiff,asf,flac,matroska,webm,mov,mp3,ogg,wav'];
 
-export async function encodeMP3(filename: string, output: string, bitrate: number, maxBytes: number, signal: AbortSignal, strict = false) {
+export async function encodeMP3(filename: string, output: string, bitrate: number, maxBytes: number, signal: AbortSignal, strict = false, copy = false) {
     signal.throwIfAborted();
-    const child = spawn('ffmpeg', [
+    const child = spawn(process.env.MELODICORD_FFMPEG || 'ffmpeg', [
         '-nostdin', '-n', ...input(), ...(strict ? ['-xerror'] : []), '-i', filename, '-map', '0:a:0', '-map_metadata', '-1',
-        '-c:a', 'libmp3lame', '-b:a', bitrate + 'k', '-id3v2_version', '4',
+        '-c:a', ...(copy ? ['copy'] : ['libmp3lame', '-b:a', bitrate + 'k']), '-id3v2_version', '4',
         '-fs', String(maxBytes + 1), '-f', 'mp3', output
     ], { windowsHide: true, signal, stdio: ['ignore', 'ignore', 'pipe'] });
 
@@ -26,9 +26,9 @@ export async function encodeMP3(filename: string, output: string, bitrate: numbe
     });
 }
 
-export async function getDuration(filename: string, signal?: AbortSignal) {
-    const probe = spawn('ffprobe', [
-        ...input(), '-select_streams', 'a:0', '-show_entries', 'stream=index:format=duration',
+export async function probeAudio(filename: string, signal?: AbortSignal) {
+    const probe = spawn(process.env.MELODICORD_FFPROBE || 'ffprobe', [
+        ...input(), '-select_streams', 'a:0', '-show_entries', 'stream=index,codec_name,bit_rate:format=duration,format_name',
         '-of', 'json', '-i', filename
     ], { windowsHide: true, signal, timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] });
 
@@ -39,10 +39,18 @@ export async function getDuration(filename: string, signal?: AbortSignal) {
         probe.once('close', code => code === 0 ? resolve() : reject(new Error('Cannot probe audio file.')));
     });
 
-    const info: { streams?: unknown[]; format?: { duration?: string } } = JSON.parse(output);
-    if (!info.streams?.length) throw new Error('No audio stream found.');
+    const info: { streams?: { codec_name?: string; bit_rate?: string }[]; format?: { duration?: string; format_name?: string } } = JSON.parse(output);
+    const audio = info.streams?.[0];
+    if (!audio) throw new Error('No audio stream found.');
     const seconds = Number(info.format?.duration);
-    return Number.isFinite(seconds) ? Math.round(seconds * 1000) : undefined;
+    const bits = Number(audio.bit_rate);
+    return { milliseconds: Number.isFinite(seconds) ? Math.round(seconds * 1000) : undefined,
+        codec: audio.codec_name, format: info.format?.format_name,
+        bitrate: Number.isFinite(bits) && bits > 0 ? Math.round(bits / 1000) : undefined };
+}
+
+export async function getDuration(filename: string, signal?: AbortSignal) {
+    return (await probeAudio(filename, signal)).milliseconds;
 }
 
 export function decode(source: string | Readable, seconds = 0) {
@@ -50,7 +58,7 @@ export function decode(source: string | Readable, seconds = 0) {
     const args = typeof source === 'string'
         ? [...input(), ...seek, '-i', source]
         : [...input('pipe'), '-i', 'pipe:0', ...seek];
-    const child = spawn('ffmpeg', [
+    const child = spawn(process.env.MELODICORD_FFMPEG || 'ffmpeg', [
         '-nostdin', ...args, '-map', '0:a:0', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'
     ], { windowsHide: true, stdio: 'pipe' });
 

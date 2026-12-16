@@ -1,13 +1,31 @@
 import { stat } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import {
-    AudioUnavailableError, Incompetech, InternetArchive, ITunes, Melodicord, OpenSubsonic, SpotifyError
+    AudioUnavailableError, Incompetech, InternetArchive, ITunes, Melodicord, OpenSubsonic, SoundCloud, SpotifyError
 } from 'melodicord';
 
 const env = process.env;
 const directory = env.MUSIC_DIR || './music';
 const hasLocal = await stat(directory).then(info => info.isDirectory(), () => false);
 const fileProviders = [new InternetArchive(), new Incompetech()];
+const portableYtDlp = new URL(process.platform === 'win32' ? '../.cache/tools/yt-dlp.exe' : '../.cache/tools/yt-dlp', import.meta.url);
+const portableInstalled = await stat(portableYtDlp).then(info => info.isFile(), () => false);
+const executable = env.MELODICORD_YTDLP || (portableInstalled ? fileURLToPath(portableYtDlp) : 'yt-dlp');
+if (process.argv.includes('--check-tools')) {
+    for (const [name, bin, arg] of [
+        ['yt-dlp', executable, '--version'],
+        ['ffmpeg', env.MELODICORD_FFMPEG || 'ffmpeg', '-version'],
+        ['ffprobe', env.MELODICORD_FFPROBE || 'ffprobe', '-version']
+    ]) {
+        const version = spawnSync(bin, [arg], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+        console.log(name + ': ' + (version.status === 0 ? version.stdout.trim().split(/\r?\n/,1)[0] : 'недоступен'));
+        if (version.status !== 0) process.exitCode = 1;
+    }
+    process.exit(process.exitCode ?? 0);
+}
+const soundcloud = new SoundCloud({ executable });
 try {
     if (env.OPEN_SUBSONIC_URL && env.OPEN_SUBSONIC_API_KEY) {
         fileProviders.push(new OpenSubsonic({ baseUrl: env.OPEN_SUBSONIC_URL, apiKey: env.OPEN_SUBSONIC_API_KEY }));
@@ -25,8 +43,9 @@ const itunes = /^[a-z]{2}$/i.test(country) ? [new ITunes({ country: country.toUp
 if (!itunes.length && country.toLowerCase() !== 'off') console.warn('itunes: нужен двухбуквенный код страны или off.');
 const music = new Melodicord({
     localDir: hasLocal ? directory : undefined,
-    metadataProviders: [...itunes, ...fileProviders],
-    audioProviders: fileProviders,
+    metadataProviders: [...itunes, ...fileProviders, soundcloud],
+    audioProviders: [...fileProviders, soundcloud],
+    coverHosts: ['i1.sndcdn.com', 'a1.sndcdn.com'],
     musicBrainz: {
         appName: 'Melodicord', version: '1.0.3',
         contact: env.MUSICBRAINZ_CONTACT || 'https://github.com/va1les/melodicord'
@@ -78,15 +97,16 @@ function parse(input) {
         ['internetarchive', /^https:\/\/archive\.org\/(?:details|download)\//i],
         ['incompetech', /^https:\/\/incompetech\.com\//i],
         ['itunes', /^(?:https:\/\/(?:music|itunes)\.apple\.com\/|itunes:\d+$)/i],
-        ['subsonic', /^subsonic:[^\s:]+$/i]
+        ['subsonic', /^subsonic:[^\s:]+$/i],
+        ['soundcloud', /^https:\/\/(?:www\.|m\.)?soundcloud\.com\//i]
     ];
     for (const [source, pattern] of knownLinks) {
         if (pattern.test(input)) return { source, query: input };
     }
-    const prefix = /^(local|musicbrainz|spotify|jamendo|internetarchive|archive|ia|incompetech|subsonic|itunes):\s*/i.exec(input);
+    const prefix = /^(local|musicbrainz|spotify|jamendo|internetarchive|archive|ia|incompetech|subsonic|itunes|sc|soundcloud):\s*/i.exec(input);
     if (prefix) {
         const name = prefix[1].toLowerCase();
-        return { source: name === 'archive' || name === 'ia' ? 'internetarchive' : name, query: input.slice(prefix[0].length) };
+        return { source: name === 'archive' || name === 'ia' ? 'internetarchive' : name === 'sc' ? 'soundcloud' : name, query: input.slice(prefix[0].length) };
     }
     const localFile = !/^https?:/i.test(input) && /\.(mp3|wav|flac|ogg|m4a|aac|aiff?|opus|webm|wma)$/i.test(input);
     return { source: localFile ? 'local' : undefined, query: input };
@@ -111,12 +131,17 @@ function printLink(value) {
     } catch { /* no verified link */ }
 }
 
-console.log('Поиск файлов: ' + [...audioNames].join(', ') + '.');
+console.log('Поиск файлов: ' + [...audioNames].join(', ') + '. SoundCloud: отдельный запрос sc: или ссылка.');
 console.log('Каталоги: ' + [...names].filter(name => !audioNames.has(name)).join(', ') + '.');
 console.log('Примеры: Спутник - волк | incompetech: Sneaky Snitch | all: NEWLIGHTCHILD - Rider');
 console.log('По умолчанию показываю скачиваемые записи. Префикс all: включает карточки. Пустая строка — выход.');
 
 let failures = 0;
+let active;
+consoleInput.on('SIGINT', () => {
+    if (active) active.abort(new Error('Операция отменена.'));
+    else consoleInput.close();
+});
 music.on('providerError', (name, error) => {
     failures++;
     console.warn(safe(name) + ':', describe(error));
@@ -134,10 +159,11 @@ try {
         }
         try {
             failures = 0;
-            const filesOnly = !metadata && (!source || audioNames.has(source));
-            const options = { limit: 8, providers: source || (filesOnly ? [...audioNames] : undefined) };
+            const filesOnly = !metadata && (!source || audioNames.has(source) || source === 'soundcloud');
+            active = new AbortController();
+            const options = { limit: 8, signal: active.signal, providers: source || (filesOnly ? [...audioNames] : [...names].filter(name => name !== 'soundcloud')) };
             const groups = filesOnly
-                ? (await music.searchDownloadable(query, options)).filter(group => group.offers.length)
+                ? (await music.searchDownloadable(query, options)).filter(group => group.offers.length || source === 'soundcloud')
                 : (await music.search(query, { ...options, mode: 'all' })).map(track => ({ track, offers: [] }));
             if (!groups.length) {
                 if (failures) console.log('Часть источников недоступна. Остальные не нашли подходящей записи.');
@@ -149,8 +175,11 @@ try {
                 let state = 'только метаданные';
                 if (offers.length) state = 'можно скачать: ' + [...new Set(offers.map(offer => safe(offer.source)))].join(', ');
                 else if (track.from === 'itunes') state = 'карточка магазина, не скачивание';
+                else if (track.from === 'soundcloud') state = track.downloadAccess === 'platform-button'
+                    ? 'официальная кнопка только на SoundCloud' : 'нет разрешённого автором файла для экспорта';
                 else if (track.downloadAllowed === true) state = 'источник заявляет загрузку; ищи без all: для проверки';
                 else if (track.playbackAvailable) state = 'воспроизведение отдельно от экспорта';
+                if (offers.length && track.downloadFormat) state += ' (' + safe(track.downloadFormat.toUpperCase()) + ')';
                 console.log(i + 1, trackLabel(track) + ' | ' + state);
             });
             const index = Number(await ask('Номер записи (0 — новый поиск) > ')) - 1;
@@ -158,7 +187,9 @@ try {
             if (!result) continue;
             printLink(result.track.url);
             if (!result.offers.length) {
-                console.log('Это результат каталога. Для поиска файла введи название без all: или выбери источник файла.');
+                if (result.track.downloadAccess === 'platform-button') console.log('Войди на SoundCloud и выбери Download file на странице трека.');
+                else if (result.track.from === 'soundcloud') console.log('У записи нет проверенной авторской ссылки на аудиофайл. Стрим не используется вместо загрузки.');
+                else console.log('Это результат каталога. Для поиска файла введи название без all: или выбери источник файла.');
                 continue;
             }
 
@@ -174,16 +205,24 @@ try {
             printLink(offer.url);
             if (!/^(y|yes|д|да)$/i.test(await ask('Сохранить полный MP3? [y/д] > '))) continue;
 
+            console.log('Получение файла и обработка аудио…');
             const file = await music.downloadOffer(offer, {
                 output: env.MELODICORD_OUTPUT || './downloads', format: 'mp3', metadata: true, cover: true,
-                onConflict: 'unique', verifyDuration: true
+                signal: active.signal, onConflict: 'unique', verifyDuration: true, preserveMP3: offer.source === 'soundcloud',
+                onProgress(stage) {
+                    if (stage === 'downloaded') console.log('Файл получен. Проверяю звук.');
+                    if (stage === 'processed') console.log('Аудио обработано. Записываю теги и обложку.');
+                }
             });
+            if (file.preservedAudio) console.log('Кодек MP3 сохранён без повторного перекодирования.');
             console.log('Сохранено:', safe(file.path));
             if (file.coverError) console.log('Без обложки:', safe(file.coverError));
 
         } catch (error) {
             if (!failures || !(error instanceof AggregateError)) console.error('Операция недоступна:', describe(error));
             console.log('Можно продолжить поиск.');
+        } finally {
+            active = undefined;
         }
     }
 } finally {

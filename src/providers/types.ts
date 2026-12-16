@@ -6,6 +6,8 @@ export interface SearchOptions {
     market?: string;
     signal?: AbortSignal;
     providers?: string | string[];
+    /** Alias for selecting one provider. providers takes precedence. */
+    source?: string;
     mode?: 'first' | 'all';
     deduplicate?: boolean;
 }

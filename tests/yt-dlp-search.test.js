@@ -1,0 +1,99 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const { PassThrough } = require('node:stream');
+const processModule = require('node:child_process');
+const { searchSoundCloudMetadata } = require('../dist/providers/YtDlpSearch');
+
+function fakeProcess() {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.killed = false;
+    child.kill = () => { child.killed = true; return true; };
+    return child;
+}
+
+test('yt-dlp SoundCloud runner passes one fixed, bounded search without shell, auth or downloads', async t => {
+    const child = fakeProcess();
+    const spawn = t.mock.method(processModule, 'spawn', (executable, args, settings) => {
+        assert.equal(executable, 'custom-yt-dlp.exe');
+        assert.equal(settings.shell, false);
+        assert.equal(settings.windowsHide, true);
+        assert.deepEqual(settings.stdio, ['ignore', 'pipe', 'pipe']);
+        assert.deepEqual(args.slice(-2), ['--', 'scsearch20:--config-location "other" & echo nope']);
+        for (const flag of ['--ignore-config', '--no-plugin-dirs', '--no-cookies', '--no-cookies-from-browser',
+            '--no-cache-dir', '--no-js-runtimes', '--simulate', '--skip-download', '--flat-playlist', '--dump-single-json']) {
+            assert.ok(args.includes(flag), flag);
+        }
+        queueMicrotask(() => {
+            child.stdout.write(JSON.stringify({ entries: [{
+                id: '934', title: 'Rare Song', uploader: 'Café', artists: ['Artist'],
+                license: 'cc-by', description: 'Artist authorized download.', duration: 183,
+                webpage_url: 'https://soundcloud.com/artist/rare-song?ref=discard',
+                url: 'https://secret.example/private', formats: [{ url: 'https://secret.example/media' }]
+            }, {
+                id: '934', title: 'Duplicate'
+            }, {
+                id: 'bad', title: 'Bad'
+            }] }));
+            child.emit('close', 0);
+        });
+        return child;
+    });
+    const output = await searchSoundCloudMetadata('--config-location "other" & echo nope', {
+        executable: 'custom-yt-dlp.exe', limit: 500
+    });
+    assert.equal(spawn.mock.callCount(), 1);
+    assert.deepEqual(output.map(({ id, title, uploader, duration, license, description, webpage_url }) =>
+        [id, title, uploader, duration, license, description, webpage_url]), [
+        ['934', 'Rare Song', 'Café', 183, 'cc-by', 'Artist authorized download.', 'https://soundcloud.com/artist/rare-song']
+    ]);
+    assert.ok(!JSON.stringify(output).includes('secret.example'));
+});
+
+test('yt-dlp SoundCloud runner cannot accept direct, secret, or arbitrary URLs', async t => {
+    const spy = t.mock.method(processModule, 'spawn', () => { throw new Error('must not spawn'); });
+    for (const query of ['https://soundcloud.com/a/b', 'https://on.soundcloud.com/abc',
+        'https://soundcloud.com/a/b/s-test', 'https://different.example/a/b', 'soundcloud.com/a/b', 'scsearch1:abc',
+        'a\0b', '  ']) {
+        assert.deepEqual(await searchSoundCloudMetadata(query), []);
+    }
+    const before = AbortSignal.abort(new Error('already cancelled'));
+    await assert.rejects(searchSoundCloudMetadata('query', { signal: before }), /already cancelled/);
+    assert.equal(spy.mock.callCount(), 0);
+});
+
+test('yt-dlp SoundCloud runner stops on cancel, timeout, or excess output', async t => {
+    const aborted = fakeProcess();
+    const timed = fakeProcess();
+    const big = fakeProcess();
+    const children = [aborted, timed, big];
+    t.mock.method(processModule, 'spawn', () => children.shift());
+
+    const controller = new AbortController();
+    const promise = searchSoundCloudMetadata('test', { signal: controller.signal });
+    controller.abort(new Error('cancel test'));
+    await assert.rejects(promise, /cancel test/);
+    assert.equal(aborted.killed, true);
+
+    await assert.rejects(searchSoundCloudMetadata('test', { timeoutMs: 8 }), /timed out/);
+    assert.equal(timed.killed, true);
+
+    const excessive = searchSoundCloudMetadata('test');
+    big.stdout.write(Buffer.alloc(1024 * 1024 + 1));
+    await assert.rejects(excessive, /response too large/);
+    assert.equal(big.killed, true);
+});
+
+test('yt-dlp SoundCloud runner surfaces HTTP status without echoing private command output', async t => {
+    t.mock.method(processModule, 'spawn', () => {
+        const child = fakeProcess();
+        queueMicrotask(() => {
+            child.stderr.write('HTTP Error 429: private-text');
+            child.emit('close', 1);
+        });
+        return child;
+    });
+    await assert.rejects(searchSoundCloudMetadata('text'), /^Error: SoundCloud metadata HTTP 429$/);
+});

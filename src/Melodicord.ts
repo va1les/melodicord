@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type { Readable } from 'node:stream';
-import { Downloader, type AudioFile, type DownloadOptions } from './Downloader';
+import { Downloader, reportProgress, type AudioFile, type DownloadOptions } from './Downloader';
 import { DownloadDiscovery, type DownloadOffer } from './DownloadDiscovery';
 import { Metadata } from './Metadata';
 import { Matcher } from './Matcher';
@@ -69,7 +69,7 @@ export class Melodicord extends EventEmitter<{
     }
 
     async search(query: string, options: SearchOptions = {}): Promise<SearchResults> {
-        const { providers, mode, limit, signal, deduplicate = true } = options;
+        const { providers = options.source, mode, limit, signal, deduplicate = true } = options;
         if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) throw new RangeError('Invalid limit.');
         const all = mode ? mode === 'all' : Array.isArray(providers);
         const names = typeof providers === 'string' ? [providers] : providers;
@@ -226,6 +226,7 @@ export class Melodicord extends EventEmitter<{
         const deadline = AbortSignal.timeout(timeout);
         const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
         const file = await this.acquire(track, 'export', signal, options.maxBytes);
+        reportProgress(options, 'downloaded');
         try {
             return await this.downloader.exportMP3(file, track, this.metadata, options, signal);
         } finally {

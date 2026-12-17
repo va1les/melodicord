@@ -97,9 +97,37 @@ export class SoundCloudApi {
         return result.url;
     }
 
-    async searchTracks(query: string, limit: number, signal: AbortSignal) {
-        const result = await this.request('search/tracks', { q: query, limit: String(limit) }, signal);
-        return this.rows((result as Row | null)?.collection).slice(0, limit);
+    private async list(path: string, limit: number, signal: AbortSignal, q?: string, offset = 0) {
+        const result = await this.request(path, { ...(q ? { q } : {}), limit: String(limit), offset: String(offset) }, signal);
+        return this.rows(Array.isArray(result) ? result : (result as Row | null)?.collection).slice(0, limit);
+    }
+
+    searchTracks(query: string, limit: number, signal: AbortSignal, offset = 0) {
+        return this.list('search/tracks', limit, signal, query, offset);
+    }
+
+    searchUsers(query: string, limit: number, signal: AbortSignal) {
+        return this.list('search/users', limit, signal, query);
+    }
+
+    searchAlbums(query: string, limit: number, signal: AbortSignal) {
+        return this.list('search/albums', limit, signal, query);
+    }
+
+    searchPlaylists(query: string, limit: number, signal: AbortSignal, mixed = false) {
+        return this.list(mixed ? 'search/playlists' : 'search/playlists_without_albums', limit, signal, query);
+    }
+
+    userTracks(id: string, limit: number, signal: AbortSignal) {
+        return this.list('users/' + id + '/tracks', limit, signal);
+    }
+
+    userAlbums(id: string, limit: number, signal: AbortSignal) {
+        return this.list('users/' + id + '/albums', limit, signal);
+    }
+
+    userPlaylists(id: string, limit: number, signal: AbortSignal, mixed = false) {
+        return this.list('users/' + id + (mixed ? '/playlists' : '/playlists_without_albums'), limit, signal);
     }
 
     async resolve(url: string, signal: AbortSignal) {

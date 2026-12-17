@@ -315,13 +315,13 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         return data;
     }
 
-    private async catalogTrack(url: string, signal?: AbortSignal) {
+    private async catalogTrack(url: string, signal?: AbortSignal, api = true) {
         const key = 'soundcloud:track:' + url;
         const cached = this.cache.get<TrackOptions>(key);
         if (cached) return cached;
         const shared = this.pending.has(key);
         const result = await this.lookup(key, signal, async abort => {
-            const data = await this.info(url, abort, false);
+            const data = await this.info(url, abort, api);
             const track = data && this.toTrack(url, data);
             if (track) this.cache.set(key, track);
             return track;
@@ -392,46 +392,91 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         return [...links];
     }
 
+    private toArtist(url: string, data: Row) {
+        const user = author(data);
+        if (!permitted(data) || data.public === false || (data.kind && data.kind !== 'user') || !user || user.url !== url || !user.id) return;
+        const artist: CatalogArtist = { ...user, type: 'artist', from: this.name, id: user.id, url,
+            description: tidy(data.description, 8000) || undefined, followers: count(data.followers_count),
+            trackCount: count(data.track_count), playlistCount: count(data.playlist_count),
+            city: tidy(data.city) || undefined, countryCode: tidy(data.country_code) || undefined };
+        this.cache.set(url, artist);
+        this.cache.set('soundcloud:id:user:' + url, user.id);
+        return artist;
+    }
+
+    private async userId(profile: string, signal: AbortSignal) {
+        const cached = identifier(this.cache.get('soundcloud:id:user:' + profile));
+        if (cached) return cached;
+        const result = await this.lookup('profile:' + profile, signal, abort =>
+            this.apiRead(abort, (api, deadline) => api.resolve(profile, deadline)));
+        if (!result) return;
+        return (result.value && this.toArtist(profile, result.value)?.id) ?? null;
+    }
+
     async searchArtists(query: string, limit: number, signal: AbortSignal) {
+        const profile = permalink(query, 'profile');
+        const key = 'soundcloud:artists:' + limit + ':' + query;
+        if (profile || !/^(?:[a-z][\w+.-]*:|\/\/)/i.test(query)) {
+            const cached = this.cache.get<CatalogArtist[]>(key, 'search');
+            if (cached) return cached;
+            const result = await this.lookup(key, signal, abort => this.apiRead(abort, async (api, deadline) => {
+                if (!profile) return api.searchUsers(query, Math.min(50, limit), deadline);
+                const row = await api.resolve(profile, deadline);
+                return row ? [row] : [];
+            }));
+            if (result) {
+                const artists = result.value.map(data => {
+                    const url = permalink(data.permalink_url, 'profile');
+                    if (url && (!profile || profile === url)) return this.toArtist(url, data);
+                }).filter(row => row !== undefined);
+                this.cache.set(key, artists, 'search');
+                return artists;
+            }
+        }
         const links = await this.catalogLinks(query, 'artist', signal);
         const rows = await batch(links.slice(0, limit), async (url): Promise<CatalogArtist | undefined> => {
             const cached = this.cache.get<CatalogArtist>(url);
             if (cached) return cached;
             const html = await this.lookup(url, signal, abort => this.page(url, abort, true));
             const data = html && parsePage(html, 'user');
-            const user = data && author(data);
-            if (!data || !user || user.url !== url || !user.id) return;
-            const artist: CatalogArtist = { ...user, type: 'artist', from: this.name, id: user.id, url,
-                description: tidy(data.description, 8000) || undefined, followers: count(data.followers_count),
-                trackCount: count(data.track_count), playlistCount: count(data.playlist_count),
-                city: tidy(data.city) || undefined, countryCode: tidy(data.country_code) || undefined };
-            this.cache.set(url, artist);
-            return artist;
+            return data ? this.toArtist(url, data) : undefined;
         }, signal, this.requests.concurrency);
         return rows.filter(row => row !== undefined);
     }
 
     async artistTracks(profile: string, limit: number, signal: AbortSignal) {
+        const url = permalink(profile, 'profile');
+        const id = url && await this.userId(url, signal);
+        if (id === null) return [];
+        if (id) {
+            const result = await this.lookup('uploads:' + id + ':' + limit, signal, abort =>
+                this.apiRead(abort, (api, deadline) => api.userTracks(id, Math.min(50, limit), deadline)));
+            if (result) return this.apiTracks(result.value.filter(row => identifier(obj(row.user).id) === id));
+        }
         const links = await this.catalogLinks(profile, 'track', signal);
-        const rows = await batch(links.slice(0, limit), url => this.catalogTrack(url, signal), signal, this.requests.concurrency);
+        const rows = await batch(links.slice(0, limit), url => this.catalogTrack(url, signal, false), signal, this.requests.concurrency);
         return rows.filter(row => row !== undefined);
     }
 
-    private async readSet(url: string, signal: AbortSignal) {
+    private async readSet(url: string, signal: AbortSignal, resolve = true) {
         const cached = this.cache.get<CachedSet>(url);
         if (cached) return cached;
         const data = await this.lookup('set:' + url, signal, async abort => {
-            const api = await this.apiRead(abort, (client, deadline) => client.resolve(url, deadline));
+            const api = resolve && await this.apiRead(abort, (client, deadline) => client.resolve(url, deadline));
             return api ? api.value : parsePage(await this.page(url, abort, true) ?? '', 'playlist');
         });
-        if (!data || !visible(data) || permalink(data.permalink_url, 'set') !== url || !Array.isArray(data.tracks)) return;
+        return data && this.toSet(url, data);
+    }
+
+    private toSet(url: string, data: Row) {
+        if ((data.kind && data.kind !== 'playlist') || !visible(data) || permalink(data.permalink_url, 'set') !== url || !Array.isArray(data.tracks)) return;
         const owner = author(obj(data.user));
         const title = tidy(data.title);
         if (!owner || !title) return;
         const tracks = data.tracks.map(item => {
             const row = obj(item);
             const link = permalink(row.permalink_url);
-            const track = link && visible(row) ? this.toTrack(link, row) : undefined;
+            const track = link && visible(row) && (!row.kind || row.kind === 'track') ? this.toTrack(link, row) : undefined;
             const stub = !row.permalink_url && (row.kind === 'track' || row.kind === undefined) && row.public === undefined &&
                 permitted(row) && streamStatus(row) !== 'protected';
             return { id: track || stub ? identifier(row.id) : undefined, track };
@@ -450,6 +495,39 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         return { summary, tracks };
     }
 
+    private async apiSets(query: string, type: 'album' | 'playlist' | 'mixed', limit: number, signal: AbortSignal) {
+        const direct = permalink(query, 'set');
+        if (direct) {
+            const set = await this.readSet(direct, signal);
+            return set ? [set] : [];
+        }
+        const profile = permalink(query, 'profile');
+        if (!this.#api || (!profile && /^(?:[a-z][\w+.-]*:|\/\/)/i.test(query))) return;
+        const key = 'soundcloud:sets:' + type + ':' + limit + ':' + query;
+        const cached = this.cache.get<string[]>(key, 'search');
+        if (cached) {
+            const sets = cached.map(url => this.cache.get<CachedSet>(url)).filter(row => row !== undefined);
+            if (sets.length === cached.length) return sets;
+        }
+        const id = profile && await this.userId(profile, signal);
+        if (id === null) return [];
+        if (profile && !id) return;
+        const result = await this.lookup(key, signal, abort => this.apiRead(abort, (api, deadline) => {
+            const max = Math.min(50, limit);
+            if (id) return type === 'album' ? api.userAlbums(id, max, deadline)
+                : api.userPlaylists(id, max, deadline, type === 'mixed');
+            return type === 'album' ? api.searchAlbums(query, max, deadline)
+                : api.searchPlaylists(query, max, deadline, type === 'mixed');
+        }));
+        if (!result) return;
+        const sets = result.value.map(data => {
+            const url = permalink(data.permalink_url, 'set');
+            if (url && (!id || identifier(obj(data.user).id) === id)) return this.toSet(url, data);
+        }).filter(set => set !== undefined);
+        this.cache.set(key, sets.map(set => set.summary.url), 'search');
+        return sets;
+    }
+
     async searchCollections(query: string, signal?: AbortSignal): Promise<SoundCloudSet[]>;
     async searchCollections(query: string, type: 'album' | 'playlist', limit: number, signal: AbortSignal): Promise<CatalogCollection[]>;
     async searchCollections(query: string, type?: 'album' | 'playlist' | AbortSignal, limit = 10,
@@ -459,8 +537,9 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
             abort.throwIfAborted();
             const input = query.trim();
             if (!input || input.length > 240 || /\p{Cc}/u.test(input)) return [];
-            const links = await this.catalogLinks(input, 'playlist', abort);
-            const sets = await batch(links, url => this.readSet(url, abort), abort, this.requests.concurrency);
+            const sets = await this.apiSets(input, 'mixed', limit, abort) ??
+                await batch(await this.catalogLinks(input, 'playlist', abort), url => this.readSet(url, abort, false),
+                    abort, this.requests.concurrency);
             return sets.flatMap(set => {
                 if (!set) return [];
                 const { id, url, type, title, author } = set.summary;
@@ -468,11 +547,13 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
                 return trackIds.length ? [{ id, url, type, title, artist: author.name, trackIds }] : [];
             });
         }
+        const api = await this.apiSets(query, type, limit, signal);
+        if (api) return api.map(set => set.summary).filter(row => row.type === type).slice(0, limit);
         const links = await this.catalogLinks(query, type, signal);
         const results: CatalogCollection[] = [];
         for (let i = 0; i < links.length && results.length < limit; i += this.requests.concurrency) {
             signal.throwIfAborted();
-            const sets = await Promise.all(links.slice(i, i + this.requests.concurrency).map(url => this.readSet(url, signal)));
+            const sets = await Promise.all(links.slice(i, i + this.requests.concurrency).map(url => this.readSet(url, signal, false)));
             for (const set of sets) if (set?.summary.type === type) results.push(set.summary);
         }
         return results.slice(0, limit);
@@ -535,8 +616,9 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
     async albumFor(track: Track, signal: AbortSignal) {
         const profile = permalink(track.uploader?.url, 'profile');
         if (!profile || !track.id || track.from !== this.name) return;
-        const links = await this.catalogLinks(profile, 'album', signal);
-        const sets = await batch(links, url => this.readSet(url, signal), signal, this.requests.concurrency);
+        const sets = await this.apiSets(profile, 'album', 10, signal) ??
+            await batch(await this.catalogLinks(profile, 'album', signal), url => this.readSet(url, signal, false),
+                signal, this.requests.concurrency);
         const matches = sets.flatMap(set => {
             if (set?.summary.type !== 'album' || set.summary.author.url !== profile) return [];
             return set.tracks.flatMap((row, i) => row.id === track.id ? [inCollection(track, set.summary, i + 1)] : []);
@@ -610,15 +692,30 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         return !!await this.page('https://soundcloud.com/search/sounds?q=music', signal);
     }
 
+    private apiTracks(rows: Row[]) {
+        const tracks: TrackOptions[] = [];
+        for (const data of rows) {
+            const url = permalink(data.permalink_url);
+            if (!url || !visible(data) || (data.kind && data.kind !== 'track')) continue;
+            const track = this.toTrack(url, data);
+            if (!track) continue;
+            this.cache.set('soundcloud:track:' + url, track);
+            tracks.push(track);
+        }
+        return tracks;
+    }
+
     /** Search public links or recheck previously encountered IDs. */
-    async search(query: string, { limit = 8, signal, field }: SearchOptions = {}): Promise<TrackOptions[]> {
+    async search(query: string, { limit = 8, signal, field, offset = 0 }: SearchOptions = {}): Promise<TrackOptions[]> {
         signal?.throwIfAborted();
         if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError('Invalid SoundCloud search limit.');
+        integer(offset, 'offset', 0, 10000);
         const input = query.trim().replace(/^(?:soundcloud|sc):\s*/i, '');
         if (!input || input.length > 240 || /[\p{Cc}]/u.test(input)) return [];
         const direct = field === 'id' || field === 'isrc'
             ? permalink(this.cache.get<string>('soundcloud:' + field + ':' + input.toUpperCase())) : permalink(input);
         if (direct) {
+            if (offset) return [];
             const data = await this.lookup('direct:' + direct, signal, abort => this.info(direct, abort));
             const track = data && this.toTrack(direct, data);
             return track ? [track] : [];
@@ -627,31 +724,26 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         if (/^(?:[a-z][\w+.-]*:\/\/|(?:[\w.-]+\.)?soundcloud\.com\/|scsearch\d*:)/i.test(input)) return [];
         const split = /^(.+?)\s+[-–—]\s+(.+)$/.exec(input);
         const lookup = split ? (split[1] + ' ' + split[2]) : input;
-        const maximum = Math.min(8, limit);
-        const cacheKey = 'soundcloud:' + maximum + ':' + input.toLowerCase();
+        const maximum = Math.min(50, limit);
+        const cacheKey = 'soundcloud:' + offset + ':' + maximum + ':' + input.toLowerCase();
         const cached = this.cache.get<TrackOptions[]>(cacheKey, 'search');
         if (cached) return cached;
         const matches = (row: TrackOptions) => !split || (key(row.artists?.[0]?.name ?? '') === key(split[1]!) &&
             key(row.title) === key(split[2]!));
         if (this.#api) {
-            const response = await this.lookup('api:' + maximum + ':' + lookup, signal,
-                abort => this.apiRead(abort, (api, deadline) => api.searchTracks(lookup, maximum, deadline)));
+            const response = await this.lookup('api:' + offset + ':' + maximum + ':' + lookup, signal,
+                abort => this.apiRead(abort, (api, deadline) => api.searchTracks(lookup, maximum, deadline, offset)));
             if (response) {
-                const tracks: TrackOptions[] = [];
-                for (const data of response.value) {
-                    const url = permalink(data.permalink_url);
-                    if (!url || !visible(data) || (data.kind && data.kind !== 'track')) continue;
-                    const track = this.toTrack(url, data);
-                    if (!track) continue;
-                    this.cache.set('soundcloud:track:' + url, track);
-                    if (matches(track)) tracks.push(track);
-                }
+                const tracks = this.apiTracks(response.value).filter(matches);
                 this.cache.set(cacheKey, tracks, 'search');
                 return tracks;
             }
         }
-        const urls = await this.lookup('links:' + maximum + ':' + lookup, signal, abort => this.links(lookup, maximum, abort));
-        const page = await Promise.allSettled(urls.map(url => this.catalogTrack(url, signal)));
+        if (offset >= 8) return [];
+        const window = Math.min(8, maximum + offset);
+        const urls = (await this.lookup('links:' + window + ':' + lookup, signal,
+            abort => this.links(lookup, window, abort))).slice(offset);
+        const page = await Promise.allSettled(urls.map(url => this.catalogTrack(url, signal, false)));
         signal?.throwIfAborted();
         const tracks: TrackOptions[] = [];
         let failure: unknown;

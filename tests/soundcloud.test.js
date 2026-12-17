@@ -609,3 +609,33 @@ require('./media')('preview shares three fragments, survives subscriber cancella
     await music.dispose();
     assert.deepEqual(await fs.readdir(directory), []);
 });
+
+test('catalog API keeps profile IDs, pages tracks, filters sets and falls back on 503', async t => {
+    const profile = 'https://soundcloud.com/gonegoose';
+    const user = { kind: 'user', id: 8, username: 'Gone Goose', permalink_url: profile };
+    const song = { ...publication, user };
+    const album = { user, id: 10, title: 'Release', tracks: [song], public: true, is_album: true,
+        permalink_url: profile + '/sets/album' };
+    const { fetch, calls } = apiFixture((path, params) => {
+        if (path === '/search/users') return Response.json({ collection: [user, { ...user, sharing: 'private' }] });
+        if (path === '/users/8/tracks') return Response.json({ collection: [song, { ...song, policy: 'SNIP' }] });
+        if (path === '/users/8/albums') return Response.json({ collection: [album, { ...album, public: false }] });
+        if (path === '/search/tracks') {
+            assert.equal(params.get('limit'), '50');
+            assert.equal(params.get('offset'), '50');
+            return Response.json({ collection: [song] });
+        }
+        if (path === '/search/playlists_without_albums') return new Response(null, { status: 503 });
+        assert.equal(path, '/search/sets');
+        return new Response('<html></html>');
+    });
+    const music = new Melodicord({ soundCloud: { fetch } });
+    t.after(() => music.dispose());
+    assert.deepEqual((await music.searchArtists('goose')).map(row => row.url), [profile]);
+    assert.equal((await music.artistTracks(profile)).length, 1);
+    assert.deepEqual((await music.searchAlbums(profile)).map(row => row.title), ['Release']);
+    assert.ok(!calls.includes('/resolve'));
+    assert.equal((await music.search('goose', { page: 2, limit: 50 }))[0].id, '12345');
+    assert.deepEqual(await music.searchPlaylists('goose'), []);
+    assert.equal(calls.at(-1), '/search/sets');
+});

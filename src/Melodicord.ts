@@ -1,132 +1,204 @@
 import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
+import { mkdir, stat } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import type { Readable } from 'node:stream';
 import { Downloader, reportProgress, type AudioFile, type AudioPreview, type DownloadOptions } from './Downloader';
-import { DownloadDiscovery, type DownloadOffer } from './DownloadDiscovery';
+import { DownloadDiscovery, type DownloadOffer, DownloadError } from './DownloadDiscovery';
 import { Metadata } from './Metadata';
 import { Matcher } from './Matcher';
 import { formats } from './audio/FFmpeg';
-import { SoundCloud, type SoundCloudOptions } from './providers/SoundCloud';
+import { SoundCloud } from './providers/SoundCloud';
 import { Track } from './Track';
 import { Local } from './providers/Local';
-import { AudioUnavailableError, type AudioProvider, type AudioPurpose, type AudioSource,
-    type MetadataProvider, type SearchOptions } from './providers/types';
+import { AudioUnavailableError, type AudioPurpose, type AudioSource, type SearchOptions } from './providers/types';
+import { ProviderRegistry } from './providers/Registry';
+import { Audio } from './Audio';
+import { Artwork } from './Artwork';
+import { Cache, type CacheKind } from './Cache';
+import { Storage } from './Storage';
+import { Files } from './Files';
+import { Tracks } from './Tracks';
+import { Playlists } from './Playlists';
+import { configure, type MelodicordOptions } from './Config';
+import { searchCatalogs, type SearchResults } from './Search';
+import { Diagnostics, tools } from './audio/Tools';
+import { failure, Logger, MelodicordError, ProviderError, TaskQueue, ValidationError } from './Runtime';
 
-export type SearchResults = Track[] & { readonly errors: { provider: string; error: unknown }[] };
+export type { MelodicordOptions, SearchResults };
+export type SavedFile = Awaited<ReturnType<Downloader['exportAudio']>> & {
+    preview?: AudioPreview;
+    attempts: DownloadError['attempts'];
+    release(): Promise<void>;
+};
 
-export interface MelodicordOptions {
-    soundCloud?: SoundCloudOptions | false;
-    coverHosts?: string[];
-    localDir?: string;
-    downloadDir?: string;
-    metadataProviders?: MetadataProvider[];
-    audioProviders?: AudioProvider[];
-}
-
-export class Melodicord extends EventEmitter<{
+export interface MusicEvents {
     search: [query: string, tracks: Track[]];
     audioReady: [track: Track, filename: string];
     previewReady: [track: Track, preview: AudioPreview];
     providerError: [provider: string, error: unknown];
-}> {
+    'search:start': [query: string];
+    'search:complete': [results: SearchResults];
+    'search:error': [error: unknown];
+    'download:start': [track: Track];
+    'download:progress': [track: Track, bytes: number];
+    'download:complete': [track: Track, file: SavedFile];
+    'download:error': [error: unknown];
+    'audio:progress': [input: string, percent: number];
+    'audio:complete': [path: string];
+    'cache:hit': [kind: CacheKind];
+    'cache:miss': [kind: CacheKind];
+    'file:deleted': [path: string];
+}
+
+export class Melodicord extends EventEmitter<MusicEvents> {
     readonly downloader: Downloader;
     readonly metadata: Metadata;
     readonly soundCloud?: SoundCloud;
-    readonly metadataProviders: MetadataProvider[];
-    readonly audioProviders: AudioProvider[];
+    readonly providers: ProviderRegistry;
+    readonly config: ReturnType<typeof configure>;
+    readonly logger: Logger;
+    readonly audio: Audio;
+    readonly artwork: Artwork;
+    readonly files: Files;
+    readonly tracks: Tracks;
+    readonly playlists: Playlists;
+    readonly storage: Storage;
+    readonly queue: TaskQueue;
+    readonly diagnostics: Diagnostics;
+    readonly cache: Cache;
+    private readonly historyEntries: { path: string; source?: string; timestamp: number }[] = [];
     private readonly discovery: DownloadDiscovery;
+    private readonly controller = new AbortController();
+    private readonly lifetime: AbortSignal;
+    private readonly resources = new Set<AudioFile | Readable>();
+    private closing?: Promise<void>;
 
     constructor(options: MelodicordOptions = {}) {
         super();
+        this.config = configure(options);
+        this.lifetime = this.signal(options.signal);
+        this.logger = new Logger(options.logger);
+        this.queue = new TaskQueue(this.config.downloads.concurrency);
+        this.cache = new Cache(options.cache, (hit, kind) => this.emit(hit ? 'cache:hit' : 'cache:miss', kind));
+        this.storage = new Storage(this.config.storage, path => this.emit('file:deleted', path),
+            error => this.logger.log('warn', failure('storage.cleanup', error).message));
+        this.files = this.storage.files;
         this.downloader = new Downloader(options.downloadDir);
-        this.metadata = new Metadata(options.coverHosts);
-        this.metadataProviders = [...options.metadataProviders ?? []];
-        this.audioProviders = [...options.audioProviders ?? []];
+        this.metadata = new Metadata(options.coverHosts, this.config.tools, this.cache);
+        this.diagnostics = new Diagnostics(this.config.tools);
+        this.audio = new Audio(this.config.tools, new TaskQueue(this.config.audio.concurrency), (source, percent, path) => {
+            this.emit('audio:progress', source, percent);
+            if (path) this.emit('audio:complete', path);
+        });
+        this.artwork = new Artwork(this.metadata, this.config.tools);
+        this.tracks = new Tracks(this.files, this.metadata, this.audio);
+        this.playlists = new Playlists(this);
+        this.providers = new ProviderRegistry([...options.metadataProviders ?? []], [...options.audioProviders ?? []]);
         this.discovery = new DownloadDiscovery(this, options, opts => new Melodicord(opts));
-
-        if (options.localDir) {
-            const local = new Local(options.localDir, this.metadata);
-            this.metadataProviders.push(local);
-            this.audioProviders.push(local);
-        }
-
+        if (options.localDir) this.providers.register(new Local(options.localDir, this.metadata));
         const soundCloud = options.soundCloud ?? (options.metadataProviders || options.audioProviders ? false : {});
         if (soundCloud) {
-            this.soundCloud = new SoundCloud(soundCloud);
-            this.metadataProviders.push(this.soundCloud);
-            this.audioProviders.push(this.soundCloud);
+            this.soundCloud = new SoundCloud({ executable: this.config.tools.ytDlp, ...soundCloud }, this.cache);
+            this.providers.register(this.soundCloud);
         }
+        for (const [name, settings] of Object.entries(options.providers ?? {})) this.providers.configure(name, settings);
     }
 
+    private signal(signal?: AbortSignal) {
+        const base = this.lifetime ?? this.controller.signal;
+        return signal ? AbortSignal.any([base, signal]) : base;
+    }
+
+    get metadataProviders() { return this.providers.catalogs; }
+    get audioProviders() { return this.providers.sources; }
+    get events() { return this; }
+    get history() { return this.historyEntries.map(item => ({ ...item })); }
+
+    /** Create the storage directory. Optional for search-only applications. */
+    async initialize() {
+        this.lifetime.throwIfAborted();
+        await mkdir(this.storage.directory, { recursive: true });
+        return this;
+    }
+
+    /** Inspect this instance without modifying the environment. */
+    async health() {
+        return { tools: await this.diagnostics.check(this.lifetime), providers: this.providers.list(),
+            queue: this.queue.stats(), cache: this.cache.stats() };
+    }
+
+    /** Cancel work, release acquired resources and clean up temporary storage. */
+    dispose() {
+        return this.closing ??= this.close();
+    }
+
+    private async close() {
+        this.controller.abort(new MelodicordError('DISPOSED', 'client', 'Client has been disposed.'));
+        await Promise.all([this.queue.dispose(), this.audio.queue.dispose()]);
+        for (const item of this.resources) {
+            if ('release' in item) await item.release();
+            else item.destroy();
+        }
+        this.resources.clear();
+        this.cache.clear();
+        await this.storage.dispose();
+        this.removeAllListeners();
+    }
+
+    /** Query enabled catalogs. A provider array or all: prefix uses concurrent searches. */
     async search(query: string, options: SearchOptions = {}): Promise<SearchResults> {
-        if (!options.providers && !options.source && /^(?:(?:sc|soundcloud):|https:\/\/(?:www\.|m\.)?soundcloud\.com\/)/i.test(query)) {
-            options = { ...options, providers: 'soundcloud' };
+        const signal = this.signal(options.signal);
+        signal.throwIfAborted();
+        this.emit('search:start', query);
+        try {
+            const results = await tools.run(this.config.tools, () => searchCatalogs(this.providers, query, { ...options, signal },
+                (provider, error) => this.emit('providerError', provider, error)));
+            this.emit('search', query, results);
+            this.emit('search:complete', results);
+            return results;
+        } catch (error) {
+            this.emit('search:error', error);
+            throw error;
         }
-        const { providers = options.source, mode, limit, signal, deduplicate = true } = options;
-        if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) throw new RangeError('Invalid limit.');
-        const all = mode ? mode === 'all' : Array.isArray(providers);
-        const names = typeof providers === 'string' ? [providers] : providers;
-        const selected = names ? [...new Set(names)].map(name => {
-            const provider = this.metadataProviders.find(item => item.name === name);
-            if (!provider) throw new Error('Unknown metadata provider: ' + name);
-            return provider;
-        }) : this.metadataProviders;
-
-        const batches: Track[][] = [];
-        let tracks: Track[] = [];
-        const errors: SearchResults['errors'] = [];
-        for (const provider of selected) {
-            signal?.throwIfAborted();
-            try {
-                const results = await provider.search(query, options);
-                const first = results[0];
-                if (!first) continue;
-                if (first.playlist) {
-                    tracks = results.filter(item => item.playlist).map(item => new Track(item));
-                    break;
-                }
-                batches.push(results.slice(0, limit).filter(item => !item.playlist).map(item => new Track(item)));
-                if (!all) break;
-            } catch (error) {
-                signal?.throwIfAborted();
-                if (!all) throw error;
-                const name = provider.name ?? provider.constructor.name;
-                errors.push({ provider: name, error });
-                this.emit('providerError', name, error);
-            }
-        }
-        signal?.throwIfAborted();
-        if (!tracks.length) {
-            const seen = new Set<string>();
-            const longest = Math.max(0, ...batches.map(batch => batch.length));
-            for (let index = 0; index < longest && tracks.length < (limit ?? Infinity); index++) {
-                for (const batch of batches) {
-                    const item = batch[index];
-                    if (!item) continue;
-                    const key = item.isrc?.toUpperCase() || (item.id && item.from + ':' + item.id);
-                    if (deduplicate && key && seen.has(key)) continue;
-                    if (key) seen.add(key);
-                    tracks.push(item);
-                    if (tracks.length === limit) break;
-                }
-            }
-        }
-        if (!tracks.length && errors.length) {
-            if (errors.length === 1) throw errors[0]!.error;
-            throw new AggregateError(errors.map(item => item.error), 'Search failed: ' + errors.map(item => item.provider).join(', '));
-        }
-        const results = Object.defineProperty(tracks, 'errors', { value: errors }) as SearchResults;
-        this.emit('search', query, results);
-        return results;
     }
 
+    /** Resolve a permalink, identifier or search to one record. */
+    async details(query: string, options: SearchOptions = {}) {
+        const [track] = await this.search(query, { limit: 1, ...options });
+        if (!track) throw new ProviderError('TRACK_NOT_FOUND', 'details', 'No matching recording.');
+        return track;
+    }
+
+    /** Fetch recommendations from a capable provider. */
+    async similar(track: Track, signal?: AbortSignal) {
+        const source = this.providers.get(track.from);
+        if (!source.similar) throw new ProviderError('UNSUPPORTED', 'similar', 'Provider does not support similar tracks.');
+        const rows = await this.providers.request(source, abort => source.similar!(track, abort), this.signal(signal));
+        return rows.map(row => new Track(row));
+    }
+
+    /** Resolve a remote playlist or album if the provider implements collections. */
+    async collection(provider: string, id: string, type: 'playlist' | 'album', signal?: AbortSignal) {
+        const source = this.providers.get(provider);
+        if (!source.collection || !source.capabilities?.includes(type)) {
+            throw new ProviderError('UNSUPPORTED', 'collection', 'Provider does not support this collection type.');
+        }
+        const rows = await this.providers.request(source, abort => source.collection!(id, type, abort), this.signal(signal));
+        return rows.map(row => new Track(row));
+    }
+
+    /** Look for full recordings with bound offers. */
     searchDownloadable(query: string, options?: SearchOptions) {
-        return this.discovery.searchDownloadable(query, options);
+        return this.discovery.searchDownloadable(query, { ...options, signal: this.signal(options?.signal) });
     }
 
+    /** Resolve only the chosen offer. */
     downloadOffer(offer: DownloadOffer, options: DownloadOptions) {
         return this.discovery.downloadOffer(offer, options);
     }
 
+    /** Rank alternative sources by recording identity. */
     async candidates(track: Track, provider: string, signal?: AbortSignal) {
         const query = [track.author?.name, track.title].filter(Boolean).join(' - ');
         return Matcher.rank(track, await this.search(query, { providers: provider, limit: 10, signal }));
@@ -154,8 +226,9 @@ export class Melodicord extends EventEmitter<{
         throw unavailable ?? new AudioUnavailableError('No audio provider for "' + track.title + '". Metadata alone cannot be played.');
     }
 
+    /** Resolve an audio route for an explicit purpose. */
     resolveAudio(track: Track, purpose: AudioPurpose = 'playback', signal?: AbortSignal) {
-        return this.withAudio(track, purpose, signal, async audio => audio);
+        return this.withAudio(track, purpose, this.signal(signal), async audio => audio);
     }
 
     private acquire(track: Track, purpose: 'playback', signal: AbortSignal): Promise<AudioFile | Readable>;
@@ -170,6 +243,8 @@ export class Melodicord extends EventEmitter<{
                     signal.throwIfAborted();
                 }
                 track.audio = info;
+                this.resources.add(stream);
+                stream.once('close', () => this.resources.delete(stream));
                 return stream;
             }
             const file = await this.downloader.downloadTrack(audio, signal, undefined, purpose);
@@ -177,7 +252,12 @@ export class Melodicord extends EventEmitter<{
                 signal.throwIfAborted();
                 track.audio = info;
                 this.emit('audioReady', track, file.filename);
-                return file;
+                const handle = { filename: file.filename, release: async () => {
+                    this.resources.delete(handle);
+                    await file.release();
+                } };
+                this.resources.add(handle);
+                return handle;
             } catch (error) {
                 await file.release();
                 throw error;
@@ -185,23 +265,93 @@ export class Melodicord extends EventEmitter<{
         });
     }
 
+    /** Acquire playback without starting a local player. */
     async getPlayback(track: Track, signal: AbortSignal) {
         // Bound startup, not the duration of a live response.
         const timeout = new AbortController();
         const timer = setTimeout(() => timeout.abort(new Error('Audio startup timed out.')), 120000);
         try {
-            return await this.acquire(track, 'playback', AbortSignal.any([signal, timeout.signal]));
+            return await this.acquire(track, 'playback', AbortSignal.any([this.signal(signal), timeout.signal]));
         } finally {
             clearTimeout(timer);
         }
     }
 
+    /** Acquire a temporary resource. Release it after use. */
     getAudio(track: Track, signal?: AbortSignal): Promise<AudioFile> {
         const timeout = AbortSignal.timeout(120000);
-        return this.acquire(track, 'cache', signal ? AbortSignal.any([signal, timeout]) : timeout);
+        return this.acquire(track, 'cache', AbortSignal.any([this.signal(signal), timeout]));
     }
 
-    async download(track: Track, options: DownloadOptions) {
+    /** Download a batch with the client's concurrency limit. */
+    downloadMany(tracks: (Track | string)[], options: Partial<DownloadOptions> = {}) {
+        return Promise.all(tracks.map(track => this.download(track, options)));
+    }
+
+    /** Download a recording, URL or provider ID. Progress uses cumulative bytes. */
+    async download(input: Track | string, options: Partial<DownloadOptions> = {}): Promise<SavedFile> {
+        const { directory, concurrency, ...defaults } = this.config.downloads;
+        const settings: DownloadOptions = { ...defaults, output: directory ?? this.storage.directory, ...options };
+        const signal = this.signal(settings.signal);
+        signal.throwIfAborted();
+        const key = createHash('sha256').update(JSON.stringify([
+            typeof input === 'string' ? input : [input.from, input.id, input.url, input.title, input.author?.name],
+            resolve(settings.output), settings.filename, settings.format, settings.bitrate, settings.metadata,
+            settings.preview, settings.requireCover, settings.fallback, settings.onConflict, settings.maxBytes,
+            Buffer.isBuffer(settings.cover) ? createHash('sha256').update(settings.cover).digest('hex') : settings.cover
+        ])).digest('hex');
+        const shared = !options.signal && !settings.onTransfer && !settings.onPreview && !settings.onProgress &&
+            settings.onConflict !== 'unique' && this.config.storage.strategy === 'permanent';
+        try {
+            return await this.queue.add(abort => tools.run(this.config.tools, async () => {
+                const track = typeof input === 'string' ? await this.details(input, { signal: abort }) : input;
+                this.logger.log('info', 'Download started');
+                this.emit('download:start', track);
+                const reuse = settings.reuse && this.config.storage.strategy === 'permanent' && settings.preview !== 'temporary';
+                if (reuse) {
+                    const cached = this.cache.get<Omit<SavedFile, 'release'> & { mtime: number }>(key, 'audio');
+                    if (cached) {
+                        const info = await stat(cached.path).catch(() => undefined);
+                        const clip = settings.preview ? this.cache.get<AudioPreview>(key, 'preview') : undefined;
+                        if (info?.size === cached.size && info.mtimeMs === cached.mtime &&
+                            (!settings.preview || (clip && (await stat(clip.path).catch(() => undefined))?.isFile()))) {
+                            const result = { ...cached, release: async () => {} };
+                            if (clip) {
+                                this.emit('previewReady', track, clip);
+                                await settings.onPreview?.(clip);
+                            }
+                            this.emit('download:complete', track, result);
+                            return result;
+                        }
+                    }
+                }
+                const saved = await this.save(track, { ...settings, signal: abort, onTransfer: bytes => {
+                    this.emit('download:progress', track, bytes);
+                    settings.onTransfer?.(bytes);
+                } });
+                const paths = saved.preview ? [saved.preview.path, saved.path] : [saved.path];
+                const release = await this.storage.manage(paths, settings.output);
+                if (reuse) {
+                    this.cache.set(key, { ...saved, mtime: (await stat(saved.path)).mtimeMs }, 'audio');
+                    if (saved.preview) this.cache.set(key, saved.preview, 'preview');
+                }
+                const result = { ...saved, release };
+                this.historyEntries.push({ path: result.path, source: result.audio?.source, timestamp: Date.now() });
+                if (this.historyEntries.length > 100) this.historyEntries.shift();
+                this.emit('download:complete', track, result);
+                this.logger.log('info', 'Download completed');
+                return result;
+            }), { signal, retries: settings.retries, priority: settings.priority, key: shared ? key : undefined }).result;
+        } catch (error) {
+            const reason = error instanceof AudioUnavailableError || error instanceof DownloadError || signal.aborted
+                ? error : failure('download', error);
+            this.emit('download:error', reason);
+            this.logger.log('error', reason instanceof MelodicordError ? reason.code : 'DOWNLOAD_FAILED');
+            throw reason;
+        }
+    }
+
+    private async save(track: Track, options: DownloadOptions) {
         const { timeout = 120000, bitrate = 192, format = 'mp3' } = options;
         if (!formats.includes(format)) throw new Error('Unsupported audio format.');
         if (!options.output) throw new Error('An output directory is required.');

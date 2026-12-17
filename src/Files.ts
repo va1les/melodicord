@@ -174,9 +174,10 @@ export class Files {
         this.owned.set(path, { ino, dev, birth: birthtimeNs, expires });
     }
     /** Remove expired owned files, optionally including all temporary files. */
-    async cleanup(all = false) {
+    async cleanup(all = false, paths?: string[]) {
         let count = 0;
         for (const [path, record] of this.owned) {
+            if (paths && !paths.includes(path)) continue;
             if (!all && record.expires > Date.now()) continue;
             if (await this.exists(path)) {
                 const stat = await lstat(path, { bigint: true });

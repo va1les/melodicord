@@ -218,7 +218,7 @@ test('MP3 export preserves the original, tags, cover and permanent file, even ac
         metadataProviders: [{ name: 'catalog', async search() { return [{ from: 'catalog', title: 'Весна' }]; } }]
     });
     const found = await combined.search('Свет - Весна', { mode: 'all' });
-    assert.deepEqual(found.map(item => item.from), ['catalog']);
+    assert.deepEqual(found.map(item => item.from), ['catalog', 'local']);
 
     const copies = await Promise.all([1, 2].map(() => music.download(track, { ...options, onConflict: 'unique' })));
     assert.deepEqual(new Set(copies.map(item => item.path)), new Set([' (2).mp3', ' (3).mp3']

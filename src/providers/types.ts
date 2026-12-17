@@ -3,6 +3,12 @@ import type { Track, TrackOptions } from '../Track';
 
 export interface SearchOptions {
     limit?: number;
+    page?: number;
+    offset?: number;
+    field?: 'artist' | 'title' | 'album' | 'id' | 'isrc';
+    sort?: 'title' | 'artist' | 'duration' | 'relevance';
+    original?: boolean;
+    filter?: (track: Track) => boolean;
     signal?: AbortSignal;
     providers?: string | string[];
     /** Alias for selecting one provider. providers takes precedence. */
@@ -13,8 +19,15 @@ export interface SearchOptions {
 
 export interface MetadataProvider {
     readonly name?: string;
+    readonly capabilities?: readonly Capability[];
+    check?(signal: AbortSignal): Promise<boolean>;
+    similar?(track: Track, signal: AbortSignal): Promise<TrackOptions[]>;
+    collection?(id: string, type: 'playlist' | 'album', signal: AbortSignal): Promise<TrackOptions[]>;
     search(query: string, options: SearchOptions): Promise<TrackOptions[]>;
 }
+
+export type Capability = 'search' | 'metadata' | 'download' | 'preview' | 'playlist' | 'album' | 'artist' | 'lyrics' | 'artwork' | 'similar';
+export type Provider = MetadataProvider & Partial<AudioProvider> & { readonly name: string };
 
 interface AudioInfo {
     sha1?: string;

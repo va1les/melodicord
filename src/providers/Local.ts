@@ -3,11 +3,13 @@ import { isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { getDuration } from '../audio/FFmpeg';
 import { Track } from '../Track';
 import { Metadata } from '../Metadata';
+import { Files, audioPattern } from '../Files';
 import type { AudioProvider, MetadataProvider, SearchOptions } from './types';
 
 export class Local implements MetadataProvider, AudioProvider {
     readonly name = 'local';
     readonly linkOnly = true;
+    readonly capabilities = ['search', 'metadata', 'download', 'artwork'] as const;
     readonly directory: string;
 
     constructor(directory: string, private metadata = new Metadata()) {
@@ -28,9 +30,21 @@ export class Local implements MetadataProvider, AudioProvider {
         return filename;
     }
 
-    async search(query: string, { signal }: SearchOptions = {}) {
-        if (/^https?:/i.test(query) || !/\.(aac|aiff?|flac|m4a|mp3|ogg|opus|wav|webm|wma)$/i.test(query)) return [];
-        return [await this.track(query, signal)];
+    /** Open an exact relative filename or search the configured collection. */
+    async search(query: string, { signal, field, limit = 100 }: SearchOptions = {}) {
+        if (/^https?:/i.test(query)) return [];
+        if (field === 'id' || (!field && audioPattern.test(query))) return [await this.track(query, signal)];
+        const rows: Track[] = [];
+        const terms = query.toLowerCase().split(/\s+-\s+/);
+        for (const path of await new Files(this.directory).scan()) {
+            signal?.throwIfAborted();
+            const tags = await this.metadata.read(path);
+            const text = [tags.title, tags.album, tags.artist, tags.isrc, parse(path).name].join(' ').toLowerCase();
+            if (!terms.every(term => text.includes(term))) continue;
+            rows.push(await this.track(relative(this.directory, path), signal));
+            if (rows.length >= limit) break;
+        }
+        return rows;
     }
 
     private async track(query: string, signal?: AbortSignal) {
@@ -46,6 +60,7 @@ export class Local implements MetadataProvider, AudioProvider {
         });
     }
 
+    /** Resolve only a local recording inside this directory. */
     async resolve(track: Track) {
         if (track.audio?.source !== 'local') return;
         try {

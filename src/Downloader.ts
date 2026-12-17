@@ -1,4 +1,5 @@
 import { artwork } from './Artwork';
+import { safeName } from './Files';
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { copyFile, link, mkdir, rename, rm, stat } from 'node:fs/promises';
@@ -25,6 +26,10 @@ export interface DownloadAttempt {
 
 export interface DownloadOptions {
     output: string;
+    filename?: string;
+    priority?: number;
+    retries?: number;
+    reuse?: boolean;
     format?: AudioFormatName;
     fallback?: boolean;
     onDebug?: (attempt: DownloadAttempt) => void;
@@ -134,7 +139,7 @@ export class Downloader {
         const container = originalFormat(original);
         const extension = '.' + (format === 'original' ? container : format);
         const temporary = join(output, '.' + randomUUID() + extension);
-        const base = join(output, outputName(track));
+        const base = join(output, options.filename ? safeName(options.filename) : outputName(track));
         const tags: MetadataOptions = options.metadata === false ? {} : {
             title: track.title, artist: track.artists.length ? track.artists.map(artist => artist.name) : undefined,
             album: track.album, albumArtist: track.albumArtist, releaseDate: track.releaseDate,

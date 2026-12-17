@@ -1,11 +1,15 @@
 import { Readable } from 'node:stream';
+import { Cache } from '../Cache';
 import { setTimeout as delay } from 'node:timers/promises';
 import { openMedia } from '../audio/HTTP';
 import { Track, type TrackOptions } from '../Track';
 import { AudioUnavailableError, type AudioLoader, type AudioProvider, type AudioPurpose, type MetadataProvider, type SearchOptions } from './types';
 import { searchSoundCloudMetadata, YtDlp, type YtDlpOptions } from './YtDlpSearch';
 
-export type SoundCloudOptions = YtDlpOptions;
+export interface SoundCloudOptions extends YtDlpOptions {
+    fetch?: typeof fetch;
+    timeout?: number;
+}
 
 type Row = Record<string, unknown>;
 const audioHosts = ['www.dropbox.com', 'dropbox.com', 'dl.dropboxusercontent.com', 'incompetech.com'];
@@ -84,16 +88,16 @@ function hasSignature(bytes: Buffer, ext: string) {
 export class SoundCloud implements AudioProvider, MetadataProvider {
     readonly name = 'soundcloud';
     readonly ytDlp: YtDlp;
-    private readonly searches = new Map<string, { expires: number; tracks: TrackOptions[] }>();
+    readonly capabilities = ['search', 'metadata', 'download', 'preview', 'artwork'] as const;
 
-    constructor(private readonly options: SoundCloudOptions = {}) {
+    constructor(private readonly options: SoundCloudOptions = {}, private cache = new Cache()) {
         this.ytDlp = new YtDlp(options);
     }
 
     private async page(url: string, parent?: AbortSignal) {
-        const deadline = AbortSignal.timeout(10_000);
+        const deadline = AbortSignal.timeout(this.options.timeout ?? 10_000);
         const signal = parent ? AbortSignal.any([parent,deadline]) : deadline;
-        const response = await fetch(url,{ signal, redirect: 'error', headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'text/html' } });
+        const response = await (this.options.fetch ?? fetch)(url, { signal, redirect: 'error', headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'text/html' } });
         if (response.status === 404 || response.status === 410) {
             await response.body?.cancel();
             return undefined;
@@ -138,6 +142,8 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         const genre = tidy(data.genre);
         const isrc = tidy(obj(data.publisher_metadata).isrc, 16);
         const date = tidy(data.release_date, 40);
+        this.cache.set('soundcloud:id:' + id, url);
+        if (isrc) this.cache.set('soundcloud:isrc:' + isrc.toUpperCase(), url);
         return { from: this.name, id, url, title, artists: [{ name: artist }], milliseconds, license,
             thumbnail: cover(data.artwork_url), genres: genre ? [genre] : undefined,
             isrc: /^[A-Z0-9]{12}$/i.test(isrc) ? isrc : undefined,
@@ -165,24 +171,32 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         return [...links].slice(0, limit);
     }
 
-    async search(query: string, { limit = 8, signal }: SearchOptions = {}): Promise<TrackOptions[]> {
+    /** Check public search connectivity without starting a download. */
+    async check(signal: AbortSignal) {
+        return !!await this.page('https://soundcloud.com/search/sounds?q=music', signal);
+    }
+
+    /** Search public links or recheck previously encountered IDs. */
+    async search(query: string, { limit = 8, signal, field }: SearchOptions = {}): Promise<TrackOptions[]> {
         signal?.throwIfAborted();
         if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError('Invalid SoundCloud search limit.');
         const input = query.trim().replace(/^(?:soundcloud|sc):\s*/i, '');
         if (!input || input.length > 240 || /[\p{Cc}]/u.test(input)) return [];
-        const direct = permalink(input);
+        const direct = field === 'id' || field === 'isrc'
+            ? permalink(this.cache.get<string>('soundcloud:' + field + ':' + input.toUpperCase())) : permalink(input);
         if (direct) {
             const data = await this.info(direct, signal);
             const track = data && this.toTrack(direct, data);
             return track ? [track] : [];
         }
+        if (field === 'id' || field === 'isrc') return [];
         if (/^(?:[a-z][\w+.-]*:\/\/|(?:[\w.-]+\.)?soundcloud\.com\/|scsearch\d*:)/i.test(input)) return [];
         const split = /^(.+?)\s+[-–—]\s+(.+)$/.exec(input);
         const lookup = split ? (split[1] + ' ' + split[2]) : input;
         const maximum = Math.min(8, limit);
-        const cacheKey = maximum + ':' + input.toLowerCase();
-        const cached = this.searches.get(cacheKey);
-        if (cached && cached.expires > Date.now()) return structuredClone(cached.tracks);
+        const cacheKey = 'soundcloud:' + maximum + ':' + input.toLowerCase();
+        const cached = this.cache.get<TrackOptions[]>(cacheKey, 'search');
+        if (cached) return cached;
         const urls = await this.links(lookup, maximum, signal);
         const tracks: TrackOptions[] = [];
         let failure: unknown;
@@ -203,12 +217,12 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         }
         if (!tracks.length && failure) throw failure;
         if (tracks.length && !failure) {
-            if (this.searches.size >= 64) this.searches.delete(this.searches.keys().next().value!);
-            this.searches.set(cacheKey, { expires: Date.now() + 60000, tracks: structuredClone(tracks) });
+            this.cache.set(cacheKey, tracks, 'search');
         }
         return tracks;
     }
 
+    /** Build the eligible routes for this recording. */
     loaders(track: Track): AudioLoader[] {
         const loaders: AudioLoader[] = [];
         if (track.downloadAccess === 'platform-button' || track.downloadAllowed) {
@@ -242,6 +256,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
             open: (abort: AbortSignal) => this.ytDlp.openSoundCloudStream(url, id, milliseconds, abort, report) };
     }
 
+    /** Recheck a recording before use. */
     async resolve(track: Track, signal?: AbortSignal, purpose: AudioPurpose = 'playback') {
         return await this.publisher(track, signal) ?? this.stream(track, signal, purpose);
     }

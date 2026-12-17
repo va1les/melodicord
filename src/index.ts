@@ -1,4 +1,4 @@
-export { Melodicord, type MelodicordOptions, type SearchResults } from './Melodicord';
+export { Melodicord, type MelodicordOptions, type SearchResults, type SavedFile, type MusicEvents } from './Melodicord';
 export type { DownloadOffer, DownloadableResult, DownloadableResults } from './DownloadDiscovery';
 export { DownloadError } from './DownloadDiscovery';
 export { Downloader, type AudioFile, type AudioPreview, type DownloadOptions, type DownloadAttempt } from './Downloader';
@@ -17,3 +17,8 @@ export * from './Runtime';
 export * from './Audio';
 export { Diagnostics, type Tools } from './audio/Tools';
 export { Artwork, type ImageSource, type ImageFormat } from './Artwork';
+export * from './Storage';
+export * from './Tracks';
+export * from './Playlists';
+export * from './providers/Registry';
+export type { Capability, Provider } from './providers/types';

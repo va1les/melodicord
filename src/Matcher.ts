@@ -15,6 +15,10 @@ function version(track: Track) {
 }
 
 export class Matcher {
+    /** Check whether the track lacks common alternate-version markers. */
+    static original(track: Track) { return !version(track); }
+
+    /** Score identity while excluding version conflicts. */
     static score(track: Track, candidate: Track) {
         if (version(track) !== version(candidate)) return 0;
         if (track.version && candidate.version && normalize(track.version) !== normalize(candidate.version)) return 0;
@@ -37,11 +41,13 @@ export class Matcher {
         return score;
     }
 
+    /** Rank candidates by confidence. */
     static rank(track: Track, candidates: Track[]) {
         return candidates.map(candidate => ({ track: candidate, score: this.score(track, candidate) }))
             .sort((a, b) => b.score - a.score);
     }
 
+    /** Require a high score and a clear margin. */
     static match(track: Track, candidates: Track[]) {
         const [first, second] = this.rank(track, candidates);
         if (!first || first.score < 90 || (second && first.score - second.score < 10)) {

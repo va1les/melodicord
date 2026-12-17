@@ -506,3 +506,71 @@ test('API deadlines fall back to HTML and three failures suspend requests for fi
     assert.deepEqual(await cloud.search('recovered'), []);
     assert.equal(attempts, 4);
 });
+
+const manifest = '#EXTM3U\n#EXT-X-MAP:URI="init"\n' +
+    [1, 2, 3, 4].map(i => '#EXTINF:10,\n' + i + '\n').join('') + '#EXT-X-ENDLIST';
+
+function mediaFixture(respond, text = manifest, change = {}) {
+    const track = new Track({ id: '12345', from: 'soundcloud', title: 'Song', url,
+        playbackAvailable: true, milliseconds: 40000 });
+    const data = { ...publication, description: '', streamable: true, duration: 40000, track_authorization: 'fixture',
+        media: { transcodings: [{ preset: 'aac_160k', format: { protocol: 'hls' },
+            url: 'https://api-v2.soundcloud.com/media/soundcloud:tracks:12345/file/stream/hls' }] }, ...change };
+    const handler = (path, params, init, generation) => {
+        if (path === '/resolve') return Response.json(data);
+        if (path.startsWith('/media/')) {
+            assert.equal(params.get('track_authorization'), 'fixture');
+            if (generation === 1) return new Response(null, { status: 403 });
+            return Response.json({ url: 'https://test.media-streaming.soundcloud.cloud/list?signature=hidden' });
+        }
+        if (path === '/list') return new Response(text);
+        return respond(path, init.signal);
+    };
+    return { ...apiFixture(handler), track };
+}
+
+test('native HLS refreshes an expired client, orders fragments and rejects unsafe or partial playlists', async () => {
+    const { cloud, calls, track } = mediaFixture(async path => {
+        if (path === '/1') await new Promise(resolve => setTimeout(resolve, 25));
+        return new Response(path);
+    });
+    const signal = AbortSignal.timeout(3000);
+    const audio = await cloud.loaders(track)[0].resolve(signal);
+    assert.doesNotMatch(JSON.stringify(audio), /signature|fixture|client_id/);
+    const stream = await audio.open(signal);
+    assert.equal(Buffer.concat(await stream.toArray()).toString(), '/init/1/2/3/4');
+    assert.equal(calls.filter(path => path === '/app.js').length, 2);
+    for (const [invalid, code] of [
+        [manifest.replace('#EXTINF', '#EXT-X-KEY:METHOD=AES-128\n#EXTINF'), 'DRM_PROTECTED'],
+        [manifest.replace(':10,', ':1,'), 'AUDIO_UNAVAILABLE'],
+        [manifest.replace('init', 'https://a.sndcdn.com.evil.test/private'), 'AUDIO_UNAVAILABLE']
+    ]) {
+        const fixture = mediaFixture(assert.fail, invalid);
+        const source = await fixture.cloud.resolve(track, signal);
+        await assert.rejects(source.open(signal), { code });
+        assert.equal(fixture.calls.at(-1), '/list');
+    }
+});
+
+test('native cancellation stops outstanding requests and CDN 403 permits the fallback loader', async t => {
+    const controller = new AbortController();
+    const started = Promise.withResolvers();
+    let pending = 0;
+    const { cloud, track } = mediaFixture((_, signal) => new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => { pending--; reject(signal.reason); });
+        if (++pending === 5) started.resolve();
+    }));
+    const stream = await (await cloud.resolve(track)).open(controller.signal);
+    const done = assert.rejects(stream.toArray(), { name: 'AbortError' });
+    await started.promise;
+    controller.abort();
+    await done;
+    assert.equal(pending, 0);
+
+    const denied = mediaFixture(() => new Response(null, { status: 403 }));
+    const music = new Melodicord({ audioProviders: [denied.cloud] });
+    t.after(() => music.dispose());
+    const fallback = t.mock.method(denied.cloud.ytDlp, 'openSoundCloudStream', async () => { throw new Error('test fallback'); });
+    await assert.rejects(music.download(track, { output: require('node:os').tmpdir(), fallback: false }));
+    assert.equal(fallback.mock.callCount(), 1);
+});

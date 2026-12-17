@@ -4,6 +4,7 @@ import type { AudioPreview, DownloadAttempt, DownloadOptions } from './Downloade
 import { validateAudio } from './audio/FFmpeg';
 import type { Melodicord, MelodicordOptions } from './Melodicord';
 import { Track } from './Track';
+import { canRetryStream } from './providers/SoundCloud';
 import { Matcher } from './Matcher';
 import { AudioUnavailableError, ProtectedStreamError, type AudioLoader, type AudioProvider, type MetadataProvider, type SearchOptions } from './providers/types';
 
@@ -122,6 +123,7 @@ export class DownloadDiscovery {
                 if (prior) {
                     errors.push(prior);
                     report(loader.name, 'failed', describe(prior));
+                    if (name === 'soundcloud' && loader.name === 'native' && !canRetryStream(prior)) break;
                     continue;
                 }
                 report(loader.name, 'checking', 'Resolving audio');
@@ -164,6 +166,7 @@ export class DownloadDiscovery {
                     if (preview && options.preview === true) await rm(preview.path, { force: true });
                     if (error instanceof MelodicordError && error.retryable === false) blocked.set(key, error);
                     failed(loader.name, error);
+                    if (name === 'soundcloud' && loader.name === 'native' && !canRetryStream(error)) break;
                 }
             }
         }

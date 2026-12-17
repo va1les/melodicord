@@ -47,10 +47,11 @@ export function configure(options: MelodicordOptions) {
     check(options.cache, 'enabled ttl maxEntries maxBytes disabled adapter', 'cache');
     check(options.audio, 'concurrency', 'audio');
     if (options.soundCloud !== false) check(options.soundCloud,
-        'executable python soundCloudCookies fetch timeout apiTimeout concurrency api ytDlpCacheDir concurrentFragments preferProgressive userAgent', 'soundCloud');
+        'executable python soundCloudCookies fetch timeout apiTimeout concurrency api native hlsConcurrency ytDlpCacheDir concurrentFragments preferProgressive userAgent', 'soundCloud');
     if (options.soundCloud) {
         const { python, userAgent, preferProgressive } = options.soundCloud;
-        if ((python !== undefined && (typeof python !== 'string' || !python.trim() || python.includes('\0'))) ||
+        if ((options.soundCloud.native !== undefined && typeof options.soundCloud.native !== 'boolean') ||
+            (python !== undefined && (typeof python !== 'string' || !python.trim() || python.includes('\0'))) ||
             (userAgent !== undefined && (typeof userAgent !== 'string' || !/^[\x20-\x7e]{1,512}$/.test(userAgent))) ||
             (preferProgressive !== undefined && typeof preferProgressive !== 'boolean')) {
             throw new ConfigurationError('INVALID_CONFIG', 'configure', 'Invalid SoundCloud tool, user agent or protocol preference.');

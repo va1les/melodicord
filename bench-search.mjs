@@ -1,14 +1,16 @@
 import childProcess from 'node:child_process';
 import { createReadStream, existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import fs, { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Melodicord, Track } from './dist/index.js';
 
-const network = process.env.MELODICORD_NETWORK === '1';
 const queries = ['ben bohmer beyond beliefs', 'nils frahm says', 'kiasmos looped'];
 const args = process.argv.slice(2);
+const fixtures = args.includes('--fixtures');
+const network = !fixtures && process.env.MELODICORD_NETWORK === '1';
+const code = error => typeof error.code === 'string' ? error.code : error.name;
 const rounds = Number(args[0] ?? 5);
 const builds = { current: Melodicord };
 if (args[1] && !args[1].startsWith('--')) builds.baseline = (await import(args[1])).Melodicord;
@@ -22,17 +24,45 @@ const field = 'https://soundcloud.com/charlie_grant/field-recording-birds';
 const original = childProcess.spawn;
 let metrics, limited = false;
 
+// Exercise the two parsers with identical synthetic records and no artificial latency.
+function catalog(q) {
+    const records = Array.from({ length: 8 }, (_, index) => {
+        const id = 100 + 10 * queries.indexOf(q) + index;
+        return { id, title: q + ' ' + id, public: true, user: { username: 'Fixture' },
+            duration: 210000, permalink_url: 'https://soundcloud.com/fixture/' + id };
+    });
+    const links = records.map(row => '<h2><a href="/fixture/' + row.id + '"></a></h2>').join('');
+    const pages = new Map(records.map(data => [data.permalink_url, Buffer.from(('<script>window.__sc_hydration=' +
+        JSON.stringify([{ hydratable: 'sound', data }]) + ';</script>').padEnd(96 * 1024))]));
+    return url => {
+        const { hostname, pathname } = new URL(url);
+        if (pathname === '/') return new Response('<script src="https://a-v2.sndcdn.com/test.js"></script>');
+        if (hostname === 'a-v2.sndcdn.com') return new Response('client_id:"' + 'x'.repeat(32) + '"');
+        if (pathname === '/search/tracks') return Response.json({ collection: records });
+        if (pathname === '/search/sounds') return new Response(links);
+        const body = pages.get(url);
+        if (!body) throw new Error('Unknown fixture.');
+        let offset = 0;
+        return new Response(new ReadableStream({
+            pull(controller) {
+                controller.enqueue(body.subarray(offset, offset += 16384));
+                if (offset >= body.length) controller.close();
+            }
+        }));
+    };
+}
+
 function reset() {
-    metrics = { calls: 0, failures: 0, htmlBytes: 0, bytes: 0, ffmpeg: 0, ffprobe: 0, decodes: 0, ytDlp: 0 };
+    metrics = { calls: 0, failures: 0, htmlBytes: 0, trackBytes: 0, bytes: 0, ffmpeg: 0, ffprobe: 0, decodes: 0, ytDlp: 0 };
 }
 
 // Count only the SDK's HTTP transport. Child process arguments and URLs stay private.
-async function request(url, init) {
-    if (!network) throw new Error('Network disabled.');
+async function request(url, init, replay) {
+    if (!network && !replay) throw new Error('Network disabled.');
     const m = metrics;
     m.calls++;
     try {
-        const response = await fetch(url, init);
+        const response = replay ? replay(url) : await fetch(url, init);
         if (!response.ok) m.failures++;
         if (response.status === 429) limited = true;
         if (response.body) {
@@ -45,6 +75,7 @@ async function request(url, init) {
                     const size = chunk.value?.length ?? 0;
                     m.bytes += size;
                     if (url.startsWith('https://soundcloud.com/')) m.htmlBytes += size;
+                    if (/^https:\/\/soundcloud\.com\/(?!search\/)[\w-]+\/[\w-]+$/.test(url)) m.trackBytes += size;
                     return chunk;
                 };
                 return stream;
@@ -73,9 +104,15 @@ function report(row) {
 }
 
 async function measure(Client, build, q, series) {
-    const sdk = new Client({ tools: { ytDlp: executable }, soundCloud: { timeout: 8000, fetch: request,
-        ...(args.includes('--html') ? { api: false } : {}) } });
+    const replay = fixtures ? catalog(q) : undefined;
+    const sdk = new Client({ tools: { ytDlp: executable }, soundCloud: { timeout: 8000,
+        fetch: (url, init) => request(url, init, replay),
+        ...(args.includes('--html') && Client.prototype.warmup ? { api: false } : {}) } });
     try {
+        if (args.includes('--warm-api') && sdk.soundCloud?.warmup) {
+            reset();
+            await sdk.soundCloud.warmup(AbortSignal.timeout(8000));
+        }
         for (const run of [1, 2]) {
             reset();
             const start = now();
@@ -83,8 +120,9 @@ async function measure(Client, build, q, series) {
             try {
                 rows = await sdk.search(q, { source: 'soundcloud', limit: 8, sort: 'relevance',
                     signal: AbortSignal.timeout(8000) });
-            } catch (e) { error = e.code ?? e.name; }
-            report({ build, q, series, run, ms: round(now() - start), ids: rows?.map(t => t.id), error });
+            } catch (e) { error = code(e); }
+            report({ build, q, series, run, fixtures, warmApi: args.includes('--warm-api'), html: args.includes('--html'),
+                ms: round(now() - start), ids: rows?.map(t => t.id), error });
             if (error) break;
         }
     } finally { await sdk.dispose(); }
@@ -106,6 +144,11 @@ async function download(Client, build, series, remote) {
     const times = {};
     let start;
     const mark = name => { times[name] = now(); };
+    const link = fs.link;
+    fs.link = (...params) => {
+        if (times.verifying) mark('publish');
+        return link(...params);
+    };
     const transfer = sdk.downloader.downloadTrack.bind(sdk.downloader);
     sdk.downloader.downloadTrack = async (...params) => {
         mark('transfer');
@@ -130,14 +173,17 @@ async function download(Client, build, series, remote) {
         const elapsed = (a, b) => round(times[b] - times[a]);
         row.resolve = elapsed('resolve', 'transfer');
         row.transfer = elapsed('transfer', 'validate');
-        row.validate = elapsed('validate', 'downloaded') + elapsed('verifying', 'saved');
+        row.validate = round(elapsed('validate', 'downloaded') + elapsed('verifying', 'publish'));
         row.encode = elapsed('processing', 'processed');
-        row.save = elapsed('processed', 'verifying');
+        row.save = round(elapsed('processed', 'verifying') + elapsed('publish', 'saved'));
         await rm(file.path);
     } catch (e) {
-        row.error = e.code ?? e.name;
+        row.error = code(e);
         row.ms = round(now() - (start ?? started));
-    } finally { await sdk.dispose(); }
+    } finally {
+        fs.link = link;
+        await sdk.dispose();
+    }
     report(row);
 }
 
@@ -150,10 +196,10 @@ try {
     for (let series = 1; series <= rounds; series++) {
         const order = Object.entries(builds);
         if ((series % 2 === 0) !== args.includes('--baseline-first')) order.reverse();
-        if (network && !args.includes('--download-only')) {
+        if ((network || fixtures) && !args.includes('--download-only')) {
             for (const q of queries) for (const [build, Client] of order) {
                 await measure(Client, build, q, series);
-                await delay(1200);
+                if (network) await delay(1200);
             }
         }
         if (!args.includes('--search-only')) for (const [build, Client] of order) {

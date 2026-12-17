@@ -53,7 +53,10 @@ if (diagnose) {
     process.exit(process.exitCode ?? 0);
 }
 
-const consoleInput = createInterface({ input: process.stdin, output: process.stdout });
+const terminal = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+// Windows consoles can inherit TERM=dumb, which disables readline editing.
+if (terminal && process.platform === 'win32' && env.TERM === 'dumb') delete env.TERM;
+const consoleInput = createInterface({ input: process.stdin, output: process.stdout, terminal });
 const lines = consoleInput[Symbol.asyncIterator]();
 
 function safe(value) {
@@ -61,7 +64,10 @@ function safe(value) {
 }
 
 async function ask(prompt) {
-    process.stdout.write(prompt);
+    if (terminal) {
+        consoleInput.setPrompt(prompt);
+        consoleInput.prompt(true);
+    } else process.stdout.write(prompt);
     const line = await lines.next();
     return line.done ? '' : line.value.trim();
 }
@@ -118,6 +124,12 @@ console.log('Enter a title, artist or SoundCloud track URL. Leave empty to exit.
 console.log('Try newlightchild - roman. Add --preview to save a separate clip.');
 console.log('Browse with album: NEWLIGHTCHILD, playlist: NEWLIGHTCHILD or artist: smazzi.');
 
+const startup = new AbortController();
+if (terminal && music.soundCloud.warmup) {
+    const signal = AbortSignal.any([startup.signal, AbortSignal.timeout(10000)]);
+    void music.soundCloud.warmup(signal).catch(() => {});
+}
+
 let active;
 consoleInput.on('SIGINT', () => {
     if (active) active.abort(new Error('Operation cancelled.'));
@@ -125,7 +137,8 @@ consoleInput.on('SIGINT', () => {
 });
 try {
     for (;;) {
-        const input = await ask('\nSearch > ');
+        console.log();
+        const input = await ask('Search > ');
         if (!input) break;
         try {
             active = new AbortController();
@@ -191,6 +204,7 @@ try {
         }
     }
 } finally {
+    startup.abort();
     consoleInput.close();
     await music.dispose();
 }

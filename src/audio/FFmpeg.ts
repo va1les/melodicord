@@ -9,8 +9,8 @@ export const input = (protocol = 'file') => ['-v', 'error', '-protocol_whitelist
 export const encoders = {
     mp3: 'libmp3lame', wav: 'pcm_s24le', flac: 'flac', m4a: 'aac', aac: 'aac', ogg: 'libvorbis', opus: 'libopus'
 };
-export type AudioFormatName = keyof typeof encoders | 'original';
-export const formats = [...Object.keys(encoders), 'original'];
+export type AudioFormatName = keyof typeof encoders | 'original' | 'auto';
+export const formats = [...Object.keys(encoders), 'original', 'auto'];
 export type Probe = Awaited<ReturnType<typeof probeAudio>>;
 
 export function originalFormat(info: Probe) {
@@ -62,10 +62,15 @@ export async function validateAudio(filename: string, expected: number | undefin
     signal.throwIfAborted();
     const milliseconds = Math.round(Number([...output.matchAll(/out_time_us=(\d+)/g)].at(-1)?.[1]) / 1000);
     const reference = expected || (info.format !== 'aac' ? info.milliseconds : undefined);
-    if (!milliseconds || (reference && Math.abs(milliseconds - reference) > Math.min(3000, Math.max(150, reference * 0.02)))) {
+    return { ...info, milliseconds: checkedDuration(milliseconds, reference) };
+}
+
+export function checkedDuration(milliseconds: number | undefined, reference?: number) {
+    if (!milliseconds || milliseconds < 0 || !Number.isFinite(milliseconds) ||
+        (reference && Math.abs(milliseconds - reference) > Math.min(3000, Math.max(150, reference * 0.02)))) {
         throw new Error('Audio duration does not match the full recording.');
     }
-    return { ...info, milliseconds };
+    return milliseconds;
 }
 
 /** Inspect the first audio stream without decoding the entire file. */

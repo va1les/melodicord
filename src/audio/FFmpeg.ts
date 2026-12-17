@@ -1,11 +1,12 @@
+import { binary } from './Tools';
 import { spawn } from 'node:child_process';
 import { PassThrough, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
-const input = (protocol = 'file') => ['-v', 'error', '-protocol_whitelist', protocol, '-format_whitelist',
+export const input = (protocol = 'file') => ['-v', 'error', '-protocol_whitelist', protocol, '-format_whitelist',
     'aac,aiff,asf,flac,matroska,webm,mov,mp3,ogg,wav'];
 
-const encoders = {
+export const encoders = {
     mp3: 'libmp3lame', wav: 'pcm_s24le', flac: 'flac', m4a: 'aac', aac: 'aac', ogg: 'libvorbis', opus: 'libopus'
 };
 export type AudioFormatName = keyof typeof encoders | 'original';
@@ -27,7 +28,7 @@ export async function encodeAudio(filename: string, output: string, format: keyo
     signal.throwIfAborted();
     const codec = copy ? ['copy'] : [encoders[format]];
     if (!copy && format !== 'wav' && format !== 'flac') codec.push('-b:a', bitrate + 'k');
-    const child = spawn(process.env.MELODICORD_FFMPEG || 'ffmpeg', [
+    const child = spawn(binary('ffmpeg'), [
         '-nostdin', '-n', ...input(), '-xerror', '-i', filename, '-map', '0:a:0', '-map_metadata', '-1',
         '-c:a', ...codec, '-fs', String(maxBytes + 1), output
     ], { windowsHide: true, signal, stdio: ['ignore', 'ignore', 'pipe'] });
@@ -48,7 +49,7 @@ export async function encodeAudio(filename: string, output: string, format: keyo
 export async function validateAudio(filename: string, expected: number | undefined, signal: AbortSignal) {
     const info = await probeAudio(filename, signal);
     // Container duration can survive a truncated download. Count the decoded timeline as well.
-    const child = spawn(process.env.MELODICORD_FFMPEG || 'ffmpeg', [
+    const child = spawn(binary('ffmpeg'), [
         '-nostdin', ...input(), '-xerror', '-i', filename, '-map', '0:a:0', '-progress', 'pipe:1', '-f', 'null', '-'
     ], { windowsHide: true, signal, stdio: ['ignore', 'pipe', 'ignore'] });
     let output = '';
@@ -67,8 +68,8 @@ export async function validateAudio(filename: string, expected: number | undefin
 }
 
 export async function probeAudio(filename: string, signal?: AbortSignal) {
-    const probe = spawn(process.env.MELODICORD_FFPROBE || 'ffprobe', [
-        ...input(), '-select_streams', 'a:0', '-show_entries', 'stream=index,codec_name,bit_rate:format=duration,format_name',
+    const probe = spawn(binary('ffprobe'), [
+        ...input(), '-select_streams', 'a:0', '-show_entries', 'stream=index,codec_name,bit_rate,sample_rate,channels:format=duration,format_name',
         '-of', 'json', '-i', filename
     ], { windowsHide: true, signal, timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] });
 
@@ -79,13 +80,13 @@ export async function probeAudio(filename: string, signal?: AbortSignal) {
         probe.once('close', code => code === 0 ? resolve() : reject(new Error('Cannot probe audio file.')));
     });
 
-    const info: { streams?: { codec_name?: string; bit_rate?: string }[]; format?: { duration?: string; format_name?: string } } = JSON.parse(output);
+    const info: { streams?: { codec_name?: string; bit_rate?: string; sample_rate?: string; channels?: number }[]; format?: { duration?: string; format_name?: string } } = JSON.parse(output);
     const audio = info.streams?.[0];
     if (!audio) throw new Error('No audio stream found.');
     const seconds = Number(info.format?.duration);
     const bits = Number(audio.bit_rate);
     return { milliseconds: Number.isFinite(seconds) ? Math.round(seconds * 1000) : undefined,
-        codec: audio.codec_name, format: info.format?.format_name,
+        codec: audio.codec_name, sampleRate: Number(audio.sample_rate) || undefined, channels: audio.channels, format: info.format?.format_name,
         bitrate: Number.isFinite(bits) && bits > 0 ? Math.round(bits / 1000) : undefined };
 }
 
@@ -95,7 +96,7 @@ export async function getDuration(filename: string, signal?: AbortSignal) {
 
 export async function encodePreview(source: Readable, path: string, signal: AbortSignal) {
     signal.throwIfAborted();
-    const child = spawn(process.env.MELODICORD_FFMPEG || 'ffmpeg', [
+    const child = spawn(binary('ffmpeg'), [
         '-nostdin', '-n', ...input('pipe'), '-probesize', '65536', '-analyzeduration', '500000',
         '-i', 'pipe:0', '-map', '0:a:0', '-map_metadata', '-1', '-t', '30',
         '-ac', '2', '-ar', '44100', '-c:a', 'libmp3lame', '-b:a', '128k', path
@@ -118,7 +119,7 @@ export function decode(source: string | Readable, seconds = 0) {
     const args = typeof source === 'string'
         ? [...input(), ...seek, '-i', source]
         : [...input('pipe'), '-i', 'pipe:0', ...seek];
-    const child = spawn(process.env.MELODICORD_FFMPEG || 'ffmpeg', [
+    const child = spawn(binary('ffmpeg'), [
         '-nostdin', ...args, '-map', '0:a:0', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'
     ], { windowsHide: true, stdio: 'pipe' });
 

@@ -1,3 +1,4 @@
+import { binary } from './audio/Tools';
 import { createReadStream } from 'node:fs';
 import { spawn } from 'node:child_process';
 import type { TagPatch } from 'music-metadata' with { 'resolution-mode': 'import' };
@@ -25,7 +26,7 @@ async function validateImage(data: Buffer, signal: AbortSignal) {
     const jpeg = data[0] === 255 && data[1] === 216 && data[2] === 255;
     if (!png && !jpeg) throw new Error('Expected a JPEG or PNG cover.');
 
-    const child = spawn(process.env.MELODICORD_FFMPEG || 'ffmpeg', [
+    const child = spawn(binary('ffmpeg'), [
         '-v', 'error', '-xerror', '-protocol_whitelist', 'pipe', '-max_pixels', '25000000',
         '-f', 'image2pipe', '-c:v', png ? 'png' : 'mjpeg', '-i', 'pipe:0', '-frames:v', '1', '-f', 'null', '-'
     ], { windowsHide: true, signal, stdio: ['pipe', 'ignore', 'ignore'] });

@@ -14,3 +14,5 @@ export type { AudioLoader, AudioProvider, AudioPurpose, AudioSource, AudioStream
 export * from './Cache';
 export { Files, type Conflict } from './Files';
 export * from './Runtime';
+export * from './Audio';
+export { Diagnostics, type Tools } from './audio/Tools';

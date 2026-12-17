@@ -5,7 +5,7 @@ import { Melodicord } from 'melodicord';
 export async function sendTrack(bot, chatId, track, signal) {
     const music = new Melodicord({ storage: { directory: './outgoing', strategy: 'temporary' } });
     try {
-        const file = await music.download(track, { format: 'mp3', onConflict: 'unique', signal });
+        const file = await music.download(track, { format: 'auto', onConflict: 'unique', signal });
         try {
             const message = await bot.sendAudio(chatId, createReadStream(file.path));
             return message.audio?.file_id;

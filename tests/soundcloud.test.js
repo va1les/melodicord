@@ -348,7 +348,7 @@ test('public collections keep exact IDs, page lazily and skip changed or private
     await assert.rejects(provider.collectionPage('https://localhost/a/sets/b','album',0,1), /Invalid/);
 });
 
-function apiFixture(respond) {
+function apiFixture(respond, options = {}) {
     const calls = [];
     let generation = 0;
     const fetch = async (target, init) => {
@@ -363,7 +363,7 @@ function apiFixture(respond) {
         if (hostname === 'api-v2.soundcloud.com') assert.equal(searchParams.get('client_id'), String(generation).repeat(32));
         return respond(pathname, searchParams, init, generation);
     };
-    return { cloud: new SoundCloud({ fetch }), calls };
+    return { cloud: new SoundCloud({ ...options, fetch }), calls };
 }
 
 test('JSON catalog shares public client discovery, refreshes once and filters restricted or malformed rows', async () => {
@@ -485,4 +485,24 @@ test('one page of a collection excludes API substitutions without resolving the 
     assert.deepEqual(page.map(row => row.id), ['2']);
     assert.equal(calls.filter(path => path === '/tracks').length, 1);
     await assert.rejects(cloud.collection(link, 'playlist', AbortSignal.timeout(1000), 2, 1), { code: 'INCOMPLETE_COLLECTION' });
+});
+
+test('API deadlines fall back to HTML and three failures suspend requests for five minutes', async t => {
+    let now = Date.now(), attempts = 0;
+    t.mock.method(Date, 'now', () => now);
+    const keepAlive = setTimeout(() => {}, 5000);
+    t.after(() => clearTimeout(keepAlive));
+    const { cloud } = apiFixture((path, params, { signal }) => {
+        if (path === '/search/tracks') {
+            if (++attempts > 3) return Response.json({ collection: [] });
+            return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+        }
+        if (path === '/search/sounds') return new Response('<h2><a href="/gonegoose/obviously">Song</a></h2>');
+        return html(publication);
+    }, { apiTimeout: 20 });
+    for (let n = 0; n < 4; n++) assert.equal((await cloud.search('timeout ' + n))[0].id, '12345');
+    assert.equal(attempts, 3);
+    now += 300001;
+    assert.deepEqual(await cloud.search('recovered'), []);
+    assert.equal(attempts, 4);
 });

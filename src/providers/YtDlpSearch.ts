@@ -25,6 +25,7 @@ export interface SoundCloudMetadata {
 export interface YtDlpSearchOptions {
     /** A trusted installed executable, not a command line or untrusted request parameter. */
     executable?: string;
+    python?: string;
     limit?: number;
     timeoutMs?: number;
     signal?: AbortSignal;
@@ -148,7 +149,8 @@ export async function searchSoundCloudMetadata(input: string, options: YtDlpSear
     if (!query || query.length > 300 || /[\u0000-\u001f\u007f]/.test(query)
         || /^(?:[a-z][a-z0-9+.-]*:\/\/|(?:[\w.-]+\.)?soundcloud\.com\/|scsearch\d*:)/i.test(query)) return [];
     const count = Math.min(20, limit);
-    const output = await run(executable, [
+    const output = await run(options.python ?? executable, [
+        ...options.python ? ['-I', '-m', 'yt_dlp'] : [],
         ...isolated, '--no-cookies', '--socket-timeout', '8', '--retries', '1', '--extractor-retries', '1',
         '--use-extractors', '^soundcloud:search$',
         '--flat-playlist', '--simulate', '--skip-download', '--dump-single-json', '--',
@@ -174,6 +176,9 @@ export async function searchSoundCloudMetadata(input: string, options: YtDlpSear
 
 export interface YtDlpOptions {
     executable?: string;
+    python?: string;
+    concurrentFragments?: number;
+    preferProgressive?: boolean;
     /** Dedicated, application-provided SoundCloud cookie file for permitted original downloads. */
     soundCloudCookies?: string;
 }
@@ -221,13 +226,17 @@ function failure(stderr: string, search = false) {
 
 export class YtDlp {
     private readonly executable: string;
+    private readonly prefix: string[];
     constructor(private readonly options: YtDlpOptions = {}) {
-        this.executable = options.executable || 'yt-dlp';
+        this.executable = options.python || options.executable || 'yt-dlp';
+        this.prefix = options.python ? ['-I', '-m', 'yt_dlp'] : [];
+        const fragments = options.concurrentFragments ?? 8;
+        if (!Number.isInteger(fragments) || fragments < 1 || fragments > 8) throw new RangeError('Expected 1 to 8 concurrent fragments.');
     }
 
     /** Search public metadata with the configured executable. */
     search(query: string, options: Omit<YtDlpSearchOptions, 'executable'> = {}) {
-        return searchSoundCloudMetadata(query, { ...options, executable: this.executable });
+        return searchSoundCloudMetadata(query, { ...options, executable: this.executable, python: this.options.python });
     }
 
     /** Resolve public numeric track references without downloading media or returning signed URLs. */
@@ -235,7 +244,7 @@ export class YtDlp {
         if (!ids.length || ids.length > 25 || ids.some(id => !/^[1-9]\d{0,14}$/.test(id))) {
             throw new RangeError('Expected up to 25 SoundCloud track IDs.');
         }
-        const output = await run(this.executable, [...isolated, '--no-cookies', '--socket-timeout', '8',
+        const output = await run(this.executable, [...this.prefix, ...isolated, '--no-cookies', '--socket-timeout', '8',
             '--retries', '0', '--extractor-retries', '0', '--use-extractors', '^soundcloud$',
             '--simulate', '--skip-download', '--print', '%(id)s %(webpage_url)s', '--',
             ...ids.map(id => 'https://api-v2.soundcloud.com/tracks/' + id)], 30000, signal);
@@ -248,10 +257,14 @@ export class YtDlp {
         return links;
     }
 
+    async version(signal?: AbortSignal) {
+        return (await run(this.executable, [...this.prefix, ...isolated, '--version'], 10000, signal)).trim();
+    }
+
     /** Report installed version and supported SoundCloud extractors. */
     async diagnose(signal?: AbortSignal) {
-        const version = await run(this.executable, [...isolated, '--version'], 10000, signal);
-        const names = await run(this.executable, [...isolated, '--list-extractors'], 15000, signal);
+        const version = await this.version(signal);
+        const names = await run(this.executable, [...this.prefix, ...isolated, '--list-extractors'], 15000, signal);
         const available = new Set(names.toLowerCase().split(/\r?\n/));
         return { version: version.trim(), extractors: ['soundcloud:search', 'soundcloud']
             .filter(name => available.has(name)) };
@@ -259,7 +272,7 @@ export class YtDlp {
 
     /** Explicitly invoke the executable's built-in updater. */
     async update(signal?: AbortSignal) {
-        await run(this.executable, ['--ignore-config', '--no-plugin-dirs', '--update'], 120000, signal);
+        await run(this.executable, [...this.prefix, '--ignore-config', '--no-plugin-dirs', '--update'], 120000, signal);
         return this.diagnose(signal);
     }
 
@@ -267,7 +280,7 @@ export class YtDlp {
         target(url);
         const auth = !publicOnly && this.options.soundCloudCookies
             ? ['--cookies', this.options.soundCloudCookies] : ['--no-cookies'];
-        return [...isolated, ...auth, '--socket-timeout', '10', '--retries', '2', '--extractor-retries', '1',
+        return [...this.prefix, ...isolated, ...auth, '--socket-timeout', '10', '--retries', '2', '--extractor-retries', '1',
             '--no-playlist', '--use-extractors', '^soundcloud$'];
     }
 
@@ -319,7 +332,8 @@ export class YtDlp {
             '--fixup', 'never', '--downloader', 'native', '-o', '-'];
         if (!/^\d+$/.test(id)) throw new Error('Invalid track ID.');
         args.push('--match-filters', 'id=' + id);
-        if (!native) args.push('-S', 'abr,tbr', '--concurrent-fragments', '3');
+        if (!native) args.push('-S', this.options.preferProgressive ? 'proto,abr,tbr' : 'abr,tbr',
+            '--concurrent-fragments', String(this.options.concurrentFragments ?? 8));
         args.push('--print', 'before_dl:melodicord:%(.{id,format_id,ext,duration,has_drm,is_preview,format_note})j');
         signal.throwIfAborted();
         // Native HLS writes fragment files in cwd even with stdout as the destination.

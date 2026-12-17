@@ -46,7 +46,16 @@ export function configure(options: MelodicordOptions) {
     check(options.tools, 'ffmpeg ffprobe ytDlp', 'tools');
     check(options.cache, 'enabled ttl maxEntries maxBytes disabled adapter', 'cache');
     check(options.audio, 'concurrency', 'audio');
-    if (options.soundCloud !== false) check(options.soundCloud, 'executable soundCloudCookies fetch timeout concurrency api', 'soundCloud');
+    if (options.soundCloud !== false) check(options.soundCloud,
+        'executable python soundCloudCookies fetch timeout concurrency api concurrentFragments preferProgressive userAgent', 'soundCloud');
+    if (options.soundCloud) {
+        const { python, userAgent, preferProgressive } = options.soundCloud;
+        if ((python !== undefined && (typeof python !== 'string' || !python.trim() || python.includes('\0'))) ||
+            (userAgent !== undefined && (typeof userAgent !== 'string' || !/^[\x20-\x7e]{1,512}$/.test(userAgent))) ||
+            (preferProgressive !== undefined && typeof preferProgressive !== 'boolean')) {
+            throw new ConfigurationError('INVALID_CONFIG', 'configure', 'Invalid SoundCloud tool, user agent or protocol preference.');
+        }
+    }
     if (options.soundCloud && options.soundCloud.api !== undefined && typeof options.soundCloud.api !== 'boolean') {
         throw new ConfigurationError('INVALID_CONFIG', 'configure', 'Expected a boolean for soundCloud.api.');
     }

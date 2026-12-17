@@ -258,3 +258,29 @@ test('SoundCloud errors use the final diagnostic and preserve retry policy throu
     const partial = await yt.openSoundCloudStream(url, track.id, track.milliseconds, options.signal);
     await assert.rejects(partial.toArray(), { code: 'DRM_PROTECTED', retryable: false });
 });
+
+test('Python mode keeps isolation, applies HLS preferences and cleans the directory on abort', async t => {
+    const { existsSync } = require('node:fs');
+    const controller = new AbortController();
+    const started = Promise.withResolvers();
+    const yt = new YtDlp({ python: 'python3', concurrentFragments: 4, preferProgressive: true });
+    assert.throws(() => new YtDlp({ concurrentFragments: 9 }), RangeError);
+    t.mock.method(processModule, 'spawn', (file, args, settings) => {
+        assert.equal(file, 'python3');
+        assert.equal(settings.shell, false);
+        assert.deepEqual(args.slice(0, 4), ['-I', '-m', 'yt_dlp', '--ignore-config']);
+        assert.equal(args[args.indexOf('--concurrent-fragments') + 1], '4');
+        assert.equal(args[args.indexOf('-S') + 1], 'proto,abr,tbr');
+        const child = fakeProcess();
+        child.exitCode = null;
+        child.kill = () => child.emit('close', null);
+        started.resolve(settings.cwd);
+        return child;
+    });
+    const transfer = yt.openSoundCloudStream('https://soundcloud.com/group/song', '23', 40000, controller.signal);
+    const dir = await started.promise;
+    assert.ok(existsSync(dir));
+    controller.abort();
+    await assert.rejects(transfer, { name: 'AbortError' });
+    assert.ok(!existsSync(dir));
+});

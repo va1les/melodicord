@@ -16,7 +16,15 @@ const music = new Melodicord({
 
 Times are in milliseconds. `soundCloud: false` disables the built-in catalog. Set `soundCloud.executable` or `tools.ytDlp` for a trusted binary. `downloadDir` controls transfer staging. `downloads.directory` overrides the final output directory. Set `storage.directory` to the same directory if files should be managed there. Unknown configuration fields are rejected. `config` exposes resolved runtime defaults. Credentials are supplied directly by the application.
 
+## Optional startup checks
+
+Call `await music.warmup(signal)` during application startup. The result includes `tools` with versions or undefined for unavailable tools, and `api` indicating whether the client prepared public JSON requests. API discovery is shared and stays in memory for eight hours. A disabled or unreachable catalog can return false. Rate limits and cancellation propagate. The checks start short-lived processes and never keep a worker running.
+
+On Windows, standalone `yt-dlp.exe` can take 1–3 seconds per launch. In a trusted virtual environment run `python -m pip install yt-dlp`, then configure `soundCloud: { python: 'C:/tools/venv/Scripts/python.exe' }`. This takes precedence over the executable and runs `python -I -m yt_dlp` with isolated imports. A user-site installation may be invisible in isolated mode. On Linux use an interpreter such as `/opt/venv/bin/python`. Supply a path without arguments. Keep interpreter and executable configuration under application control.
+
 ## Cache and storage
+
+The defaults are 2,000 entries and 16 MiB. Search results last ten minutes, metadata lasts thirty minutes, and SoundCloud ID, ISRC and set ID mappings last one day. An explicit `cache.ttl` overrides these defaults. Partial HTML results after a transient failure use a short 60-second lifetime. Reads reject expired entries immediately and a periodic sweep reclaims them.
 
 `cache.get`, `set`, `has`, `delete`, `clear`, `prune` and `stats` use LRU order, TTL timers and a serialized byte budget. Pass `enabled: false` to disable storage or `disabled` with search, metadata, artwork, audio or preview. Use an application-owned Map-compatible `adapter` for cache entries. Keep it private to the client. Audio and preview caching uses references to saved files. Set `reuse: true` for permanent downloads to reuse a matching path after a stat check. This opt-in bypasses fresh provider access checks. Metadata reads account for filesystem changes. The cache byte limit does not include exported files.
 

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { mkdtemp, rm, readdir, readFile } = require('node:fs/promises');
 const { createReadStream } = require('node:fs');
+const { once } = require('node:events');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -105,10 +106,15 @@ test('external import, local metadata, playlist interchange, TTL and temporary d
         assert.deepEqual(copy.tracks.map(item => item.title), [track.title, track.title]);
     }
     client.playlists.removeTrack(id, 1);
+    // Keep the TTL independent of ffprobe startup time on slower machines.
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const [saved] = await client.playlists.download(id, { filename: 'saved' });
     assert.equal((await client.tracks.find('Band')).length, 2);
     assert.ok(await client.files.exists(saved.path));
-    await delay(280);
+    const deleted = once(client, 'file:deleted', { signal: AbortSignal.timeout(5000) });
+    t.mock.timers.tick(150);
+    await deleted;
+    t.mock.timers.reset();
     assert.equal(await client.files.exists(saved.path), false);
     await client.dispose();
     const temporary = new Melodicord({ localDir: dir, storage: { directory: output, strategy: 'temporary' } });

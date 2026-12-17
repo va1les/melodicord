@@ -13,8 +13,10 @@ export interface SoundCloudOptions extends YtDlpOptions {
     timeout?: number;
     concurrency?: number;
     api?: boolean;
+    userAgent?: string;
 }
 
+const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36';
 type Row = Record<string, unknown>;
 export interface SoundCloudSet {
     id: string;
@@ -95,7 +97,9 @@ function author(data: Row): TrackAuthor | undefined {
 function parsePage(html: string, type = 'sound'): Row | undefined {
     const raw = /window\.__sc_hydration\s*=\s*(\[[\s\S]*?\])\s*;?\s*<\/script>/i.exec(html)?.[1];
     if (!raw) return;
-    const rows: unknown = JSON.parse(raw);
+    let rows: unknown;
+    try { rows = JSON.parse(raw); }
+    catch { throw new ProviderError('INVALID_RESPONSE', 'soundcloud.page', 'Invalid catalog page data.'); }
     if (!Array.isArray(rows)) return;
     return rows.find(x => obj(x).hydratable === type)?.data as Row | undefined;
 }
@@ -141,10 +145,10 @@ function inCollection(track: TrackOptions, summary: CatalogCollection, position:
     };
 }
 
-async function batch<T, U>(items: T[], read: (item: T) => Promise<U>, signal: AbortSignal) {
+async function batch<T, U>(items: T[], read: (item: T) => Promise<U>, signal: AbortSignal, concurrency: number) {
     const rows: U[] = [];
     let next = 0;
-    await Promise.all(Array.from({ length: Math.min(4, items.length) }, async () => {
+    await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
         while (next < items.length) {
             signal.throwIfAborted();
             const index = next++;
@@ -225,21 +229,30 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         }
     }
 
-    private async page(url: string, parent?: AbortSignal) {
+    async warmup(signal: AbortSignal) {
+        if (!this.#api) return false;
+        return !!await this.lookup('warmup', signal, abort => this.apiRead(abort, async api => {
+            await api.getClientId(abort);
+            return true;
+        }));
+    }
+
+    private async page(url: string, parent?: AbortSignal, untilHydration = false) {
         const limited = () => new ProviderError('RATE_LIMIT', 'soundcloud.page', 'Public SoundCloud page HTTP 429.',
             { provider: this.name, retryable: true });
         if (Date.now() < this.retryAt) throw limited();
         const deadline = AbortSignal.timeout(this.options.timeout ?? 10_000);
         const signal = parent ? AbortSignal.any([parent,deadline]) : deadline;
         const api = url.startsWith('https://api-v2.soundcloud.com/');
+        const catalog = api || url === 'https://soundcloud.com/' || url.startsWith('https://a-v2.sndcdn.com/');
         let response: Response;
         try {
             response = await (this.options.fetch ?? fetch)(url, {
-                signal, redirect: 'error', headers: { 'User-Agent': 'Mozilla/5.0', Accept: api ? 'application/json' : 'text/html' }
+                signal, redirect: 'error', headers: { 'User-Agent': this.options.userAgent ?? userAgent, Accept: api ? 'application/json' : 'text/html' }
             });
         } catch (error) {
             signal.throwIfAborted();
-            if (api) throw new ApiUnavailable();
+            if (catalog) throw new ApiUnavailable();
             throw failure('soundcloud.page', error, this.name);
         }
         if (response.status === 404 || response.status === 410) {
@@ -262,10 +275,11 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
                 { provider: this.name, retryable: response.status >= 500 || response.status === 408 });
         }
         const reader = response.body.getReader();
-        const chunks: Buffer[] = [];
-        let size = 0;
+        const decoder = new TextDecoder();
+        let body = '', size = 0, marker = -1;
         try {
             for (;;) {
+                signal.throwIfAborted();
                 const { done, value } = await reader.read();
                 if (done) break;
                 size += value.byteLength;
@@ -273,19 +287,31 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
                     await reader.cancel();
                     throw new Error('SoundCloud metadata response too large.');
                 }
-                chunks.push(Buffer.from(value));
+                const start = Math.max(0, body.length - 24);
+                body += decoder.decode(value, { stream: true });
+                if (untilHydration) {
+                    if (marker < 0) marker = body.indexOf('window.__sc_hydration', start);
+                    if (marker >= 0) {
+                        const end = body.indexOf('</script>', Math.max(marker, start));
+                        if (end >= 0) {
+                            await reader.cancel();
+                            signal.throwIfAborted();
+                            return body.slice(0, end + 9);
+                        }
+                    }
+                }
             }
         } catch (error) {
             signal.throwIfAborted();
-            if (api && error instanceof TypeError) throw new ApiUnavailable();
+            if (catalog && error instanceof TypeError) throw new ApiUnavailable();
             throw error;
         } finally { reader.releaseLock(); }
-        return Buffer.concat(chunks).toString('utf8');
+        return body + decoder.decode();
     }
 
     private async info(url: string, signal = new AbortController().signal, resolve = true) {
         const api = resolve && this.#api ? await this.apiRead(signal, client => client.resolve(url, signal)) : undefined;
-        const data = api ? api.value : parsePage(await this.page(url, signal) ?? '');
+        const data = api ? api.value : parsePage(await this.page(url, signal, true) ?? '');
         if (data?.kind && data.kind !== 'track') return;
         if (!data || permalink(data.permalink_url) !== url || !visible(data)) return;
         return data;
@@ -373,7 +399,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         const rows = await batch(links.slice(0, limit), async (url): Promise<CatalogArtist | undefined> => {
             const cached = this.cache.get<CatalogArtist>(url);
             if (cached) return cached;
-            const html = await this.lookup(url, signal, abort => this.page(url, abort));
+            const html = await this.lookup(url, signal, abort => this.page(url, abort, true));
             const data = html && parsePage(html, 'user');
             const user = data && author(data);
             if (!data || !user || user.url !== url || !user.id) return;
@@ -383,21 +409,23 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
                 city: tidy(data.city) || undefined, countryCode: tidy(data.country_code) || undefined };
             this.cache.set(url, artist);
             return artist;
-        }, signal);
+        }, signal, this.requests.concurrency);
         return rows.filter(row => row !== undefined);
     }
 
     async artistTracks(profile: string, limit: number, signal: AbortSignal) {
         const links = await this.catalogLinks(profile, 'track', signal);
-        const rows = await batch(links.slice(0, limit), url => this.catalogTrack(url, signal), signal);
+        const rows = await batch(links.slice(0, limit), url => this.catalogTrack(url, signal), signal, this.requests.concurrency);
         return rows.filter(row => row !== undefined);
     }
 
     private async readSet(url: string, signal: AbortSignal) {
         const cached = this.cache.get<CachedSet>(url);
         if (cached) return cached;
-        const html = await this.lookup(url, signal, abort => this.page(url, abort));
-        const data = html && parsePage(html, 'playlist');
+        const data = await this.lookup('set:' + url, signal, async abort => {
+            const api = await this.apiRead(abort, client => client.resolve(url, abort));
+            return api ? api.value : parsePage(await this.page(url, abort, true) ?? '', 'playlist');
+        });
         if (!data || !visible(data) || permalink(data.permalink_url, 'set') !== url || !Array.isArray(data.tracks)) return;
         const owner = author(obj(data.user));
         const title = tidy(data.title);
@@ -434,7 +462,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
             const input = query.trim();
             if (!input || input.length > 240 || /\p{Cc}/u.test(input)) return [];
             const links = await this.catalogLinks(input, 'playlist', abort);
-            const sets = await batch(links, url => this.readSet(url, abort), abort);
+            const sets = await batch(links, url => this.readSet(url, abort), abort, this.requests.concurrency);
             return sets.flatMap(set => {
                 if (!set) return [];
                 const { id, url, type, title, author } = set.summary;
@@ -444,12 +472,35 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         }
         const links = await this.catalogLinks(query, type, signal);
         const results: CatalogCollection[] = [];
-        for (let i = 0; i < links.length && results.length < limit; i += 4) {
+        for (let i = 0; i < links.length && results.length < limit; i += this.requests.concurrency) {
             signal.throwIfAborted();
-            const sets = await Promise.all(links.slice(i, i + 4).map(url => this.readSet(url, signal)));
+            const sets = await Promise.all(links.slice(i, i + this.requests.concurrency).map(url => this.readSet(url, signal)));
             for (const set of sets) if (set?.summary.type === type) results.push(set.summary);
         }
         return results.slice(0, limit);
+    }
+
+    private async fillPage(items: CachedSet['tracks'], signal: AbortSignal) {
+        if (!this.#api) return false;
+        const ids = [...new Set(items.flatMap(item => item.id && !item.track ? [item.id] : []))];
+        const found = new Map<string, TrackOptions>();
+        for (let i = 0; i < ids.length; i += 50) {
+            const part = ids.slice(i, i + 50);
+            const response = await this.lookup('tracks:' + part.join(','), signal,
+                abort => this.apiRead(abort, api => api.tracks(part, abort)));
+            if (!response) return false;
+            for (const data of response.value) {
+                const url = permalink(data.permalink_url);
+                if (!url || !visible(data) || !part.includes(String(data.id)) || (data.kind && data.kind !== 'track')) continue;
+                const track = this.toTrack(url, data);
+                if (track?.id) {
+                    this.cache.set('soundcloud:track:' + url, track);
+                    found.set(track.id, track);
+                }
+            }
+        }
+        for (const item of items) if (!item.track && item.id) item.track = found.get(item.id);
+        return true;
     }
 
     /** Read a page of the public track IDs returned by the mixed set search. */
@@ -463,6 +514,10 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         const set = await this.readSet(link, signal);
         if (!set || set.summary.type !== type) return [];
         const entries = set.tracks.slice(0, 500).filter(row => row.id).slice(offset, offset + limit);
+        if (await this.fillPage(entries, signal)) {
+            this.cache.set(link, set);
+            return entries.flatMap(item => item.track ? [inCollection(item.track, set.summary, set.tracks.indexOf(item) + 1)] : []);
+        }
         const tracks = await batch(entries, async item => {
             const id = item.id!;
             let page = permalink(this.cache.get<string>('soundcloud:id:' + id)) ?? item.track?.url;
@@ -474,7 +529,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
             if (!page) return;
             const track = await this.catalogTrack(page, signal);
             if (track?.id === id) return inCollection(track, set.summary, set.tracks.indexOf(item) + 1);
-        }, signal);
+        }, signal, this.requests.concurrency);
         return tracks.filter(track => track !== undefined);
     }
 
@@ -483,7 +538,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         const profile = permalink(track.uploader?.url, 'profile');
         if (!profile || !track.id || track.from !== this.name) return;
         const links = await this.catalogLinks(profile, 'album', signal);
-        const sets = await batch(links, url => this.readSet(url, signal), signal);
+        const sets = await batch(links, url => this.readSet(url, signal), signal, this.requests.concurrency);
         const matches = sets.flatMap(set => {
             if (set?.summary.type !== 'album' || set.summary.author.url !== profile) return [];
             return set.tracks.flatMap((row, i) => row.id === track.id ? [inCollection(track, set.summary, i + 1)] : []);
@@ -503,6 +558,9 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         const selected = tracks.slice(offset, end);
         if (selected.length < end - offset || selected.some(row => !row.id)) {
             throw new ProviderError('INCOMPLETE_COLLECTION', 'collection', 'A recording is private, restricted or missing.');
+        }
+        if (await this.fillPage(selected, signal) && selected.some(item => !item.track)) {
+            throw new ProviderError('INCOMPLETE_COLLECTION', 'collection', 'A requested public recording was not returned.');
         }
         const missing = new Set<string>();
         const links = new Map<string, string>();
@@ -526,7 +584,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
             }
             item.track = track;
             return track;
-        }, signal);
+        }, signal, this.requests.concurrency);
         this.cache.set(url, set);
         return rows.map((track, i) => inCollection(track, summary, offset + i + 1));
     }
@@ -540,7 +598,8 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
             if (links.size === limit) break;
         }
         if (links.size) return [...links];
-        const rows = await searchSoundCloudMetadata(query, { executable: this.options.executable, signal, limit });
+        const rows = await searchSoundCloudMetadata(query, { executable: this.options.executable,
+            python: this.options.python, signal, limit });
         for (const row of rows) {
             const url = permalink(row.webpage_url);
             if (url) links.add(url);
@@ -599,7 +658,10 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         const tracks: TrackOptions[] = [];
         let failure: unknown;
         for (const result of page) {
-            if (result.status === 'rejected') { failure ??= result.reason; continue; }
+            if (result.status === 'rejected') {
+                if (!failure || result.reason?.code === 'RATE_LIMIT') failure = result.reason;
+                continue;
+            }
             const row = result.value;
             if (!row) continue;
             if (matches(row)) tracks.push(row);

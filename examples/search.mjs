@@ -27,7 +27,7 @@ if (diagnose || process.argv.includes('--check-tools')) {
         ['ffprobe', env.MELODICORD_FFPROBE || 'ffprobe', '-version']
     ]) {
         const version = spawnSync(bin, [arg], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
-        console.log(name + ': ' + (version.status === 0 ? version.stdout.trim().split(/\r?\n/,1)[0] : 'недоступен'));
+        console.log(name + ': ' + (version.status === 0 ? version.stdout.trim().split(/\r?\n/,1)[0] : 'Check tool installation'));
         if (version.status !== 0) process.exitCode = 1;
     }
     if (!diagnose) process.exit(process.exitCode ?? 0);
@@ -35,7 +35,7 @@ if (diagnose || process.argv.includes('--check-tools')) {
 if (diagnose) {
     try {
         const info = await yt.diagnose();
-        console.log('Экстракторы yt-dlp —', info.extractors.join(', '));
+        console.log('yt-dlp extractors', info.extractors.join(', '));
         if (!['soundcloud', 'soundcloud:search'].every(name => info.extractors.includes(name))) {
             process.exitCode = 1;
         }
@@ -45,7 +45,7 @@ if (diagnose) {
     }
     try {
         const tracks = await music.search('Gone Goose', { limit: 1, signal: AbortSignal.timeout(30000) });
-        console.log('SoundCloud —', tracks.length ? 'поиск работает' : 'ответ получен, записей нет');
+        console.log('SoundCloud —', tracks.length ? 'Search succeeded' : 'No matches');
     } catch (error) {
         console.error(describe(error));
         process.exitCode = 1;
@@ -68,16 +68,16 @@ async function ask(prompt) {
 
 function describe(error) {
     const code = error?.cause?.code || error?.code;
-    if (error instanceof AudioUnavailableError) return 'Нет подходящего файла. ' + safe(error.message);
-    if (error instanceof SyntaxError) return 'Сервис вернул некорректный ответ.';
-    if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return 'Не удалось найти сервер (DNS).';
-    if (error?.name === 'TimeoutError' || /TIMEOUT|ETIMEDOUT/.test(code)) return 'Истекло время ожидания.';
-    if (/CERT|TLS|SSL/.test(code)) return 'Не удалось установить защищённое соединение.';
-    if (error?.message === 'fetch failed' || /^E(?:CONN|NET|HOST)/.test(code)) return 'Ошибка сети. Проверьте подключение и прокси.';
+    if (error instanceof AudioUnavailableError) return 'No suitable audio. ' + safe(error.message);
+    if (error instanceof SyntaxError) return 'Invalid response.';
+    if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return 'DNS lookup failed.';
+    if (error?.name === 'TimeoutError' || /TIMEOUT|ETIMEDOUT/.test(code)) return 'Request timed out.';
+    if (/CERT|TLS|SSL/.test(code)) return 'TLS verification failed.';
+    if (error?.message === 'fetch failed' || /^E(?:CONN|NET|HOST)/.test(code)) return 'Network error. Check connectivity.';
     if (code === 'ENOENT') return error.syscall?.startsWith('spawn')
-        ? 'Нужны ffmpeg и ffprobe в PATH.' : 'Файл или папка не найдены.';
+        ? 'Install ffmpeg and ffprobe.' : 'File or directory not found.';
     const message = safe(error?.message ?? error);
-    return message.replace(/https?:\/\/\S+/gi, '[адрес скрыт]');
+    return message.replace(/https?:\/\/\S+/gi, '[redacted]');
 }
 
 function trackLabel(track) {
@@ -85,36 +85,36 @@ function trackLabel(track) {
         track.album || '—', track.duration || '—'].map(safe).join(' | ');
 }
 
-console.log('SoundCloud • формат', safe(format), '• превью', preview ? 'включено' : 'выключено');
-console.log('Введите исполнителя, название или ссылку на трек. Пустая строка завершает работу.');
-console.log('Пример — newlightchild - roman. Чтобы сохранить файл с началом трека, запустите npm run demo -- --preview.');
+console.log('SoundCloud • format', safe(format), '• preview', preview ? 'enabled' : 'disabled');
+console.log('Enter a title, artist or SoundCloud track URL. Leave empty to exit.');
+console.log('Try newlightchild - roman. Add --preview to save a separate clip.');
 
 let active;
 consoleInput.on('SIGINT', () => {
-    if (active) active.abort(new Error('Операция отменена.'));
+    if (active) active.abort(new Error('Operation cancelled.'));
     else consoleInput.close();
 });
 try {
     for (;;) {
-        const input = await ask('\nПоиск > ');
+        const input = await ask('\nSearch > ');
         if (!input) break;
         try {
             active = new AbortController();
             const start = performance.now();
             const tracks = await music.search(input, { limit: 8, signal: active.signal });
-            console.log('Найдено', tracks.length, 'за', Math.round(performance.now() - start), 'мс');
+            console.log('Found', tracks.length, 'in', Math.round(performance.now() - start), 'ms');
             if (!tracks.length) continue;
             tracks.forEach((track, i) => {
-                const state = track.downloadAllowed ? 'файл автора' : track.downloadAccess === 'platform-button'
-                    ? 'оригинал' : track.playbackAvailable ? 'поток' : 'аудио недоступно';
+                const state = track.downloadAllowed ? 'publisher file' : track.downloadAccess === 'platform-button'
+                    ? 'original' : track.playbackAvailable ? 'stream' : 'audio unavailable';
                 console.log(i + 1, trackLabel(track), '|', state);
                 console.log('   ' + safe(track.url));
             });
-            const index = Number(await ask('Номер записи (0 — новый поиск) > ')) - 1;
+            const index = Number(await ask('Track number (0 for new search) > ')) - 1;
             const track = tracks[index];
             if (!track) continue;
-            if (track.license) console.log('Лицензия —', safe(track.license));
-            console.log('Загружаю запись…');
+            if (track.license) console.log('License —', safe(track.license));
+            console.log('Downloading…');
             let received = 0;
             const { signal } = active;
             const started = performance.now();
@@ -122,38 +122,38 @@ try {
                 output: env.MELODICORD_OUTPUT || './downloads', format, metadata: format !== 'original', cover: format !== 'original',
                 signal, onConflict: 'unique', preview,
                 onPreview({ path, milliseconds }) {
-                    console.log('Превью', Math.round(milliseconds / 1000), 'с. сохранено за',
-                        ((performance.now() - started) / 1000).toFixed(2), 'с. —', safe(path));
+                    console.log('Preview', Math.round(milliseconds / 1000), 's saved in',
+                        ((performance.now() - started) / 1000).toFixed(2), 's —', safe(path));
                 },
                 onDebug({ provider, loader, status, message }) {
                     if (status === 'checking') received = 0;
                     const prefix = '[' + safe(provider) + '/' + safe(loader) + '] ';
-                    if (loader === 'yt-dlp/stream' && status === 'formats') console.log(prefix + 'Загрузка потока ' + safe(message));
+                    if (loader === 'yt-dlp/stream' && status === 'formats') console.log(prefix + 'Stream ' + safe(message));
                     else if (status === 'failed' || debug) console.log(prefix + safe(message));
                 },
                 onTransfer(bytes) {
                     if (debug && bytes >= received + 1048576) {
                         received = bytes;
-                        console.log('Получено', Math.floor(bytes / 1048576), 'МиБ');
+                        console.log('Received', Math.floor(bytes / 1048576), 'MiB');
                     }
                 },
                 onProgress(stage) {
-                    if (stage === 'processing') console.log('Аудио получено. Подготовка файла', safe(format));
-                    if (stage === 'processed' && format !== 'original') console.log('Запись тегов и обложки…');
-                    if (stage === 'verifying') console.log('Проверка итогового файла…');
+                    if (stage === 'processing') console.log('Preparing', safe(format));
+                    if (stage === 'processed' && format !== 'original') console.log('Writing tags and artwork…');
+                    if (stage === 'verifying') console.log('Verifying output…');
                 }
             };
             const file = await music.download(track, settings);
-            if (file.preservedAudio) console.log('Аудио сохранено без повторного кодирования.');
-            console.log('Сохранено', safe(file.path), safe(file.codec), file.milliseconds, 'мс');
-            if (file.coverError) console.log('Без обложки:', safe(file.coverError));
+            if (file.preservedAudio) console.log('Audio preserved without re-encoding.');
+            console.log('Saved', safe(file.path), safe(file.codec), file.milliseconds, 'ms');
+            if (file.coverError) console.log('Artwork unavailable', safe(file.coverError));
             const tags = await music.metadata.read(file.path);
-            console.log('Теги —', safe(tags.artist), safe(tags.title), safe(tags.album), safe(tags.releaseDate),
-                'Обложка в байтах —', tags.cover?.length ?? 0);
+            console.log('Tags —', safe(tags.artist), safe(tags.title), safe(tags.album), safe(tags.releaseDate),
+                'Artwork bytes —', tags.cover?.length ?? 0);
 
         } catch (error) {
-            console.error('Операция недоступна:', describe(error));
-            console.log('Можно продолжить поиск.');
+            console.error('Operation failed', describe(error));
+            console.log('Try another search.');
         } finally {
             active = undefined;
         }

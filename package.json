@@ -1,7 +1,7 @@
 {
     "name": "melodicord",
     "version": "1.0.3",
-    "description": "SoundCloud search, audio previews, downloads and optional Discord voice playback for Node.js.",
+    "description": "Modular music SDK for TypeScript and Node.js. Search, download, organize and process audio.",
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
     "scripts": {
@@ -16,8 +16,10 @@
     "keywords": [
         "music",
         "soundcloud",
-        "discord",
-        "audio"
+        "audio",
+        "metadata",
+        "ffmpeg",
+        "typescript"
     ],
     "author": "va1les",
     "license": "MIT",
@@ -25,10 +27,7 @@
         "access": "public"
     },
     "devDependencies": {
-        "@discordjs/voice": "^0.19.2",
         "@types/node": "^24.19.5",
-        "discord.js": "^14.28.1",
-        "opusscript": "0.0.8",
         "typescript": "^7.0.2"
     },
     "repository": {
@@ -43,38 +42,16 @@
         ".": {
             "types": "./dist/index.d.ts",
             "default": "./dist/index.js"
-        },
-        "./discord": {
-            "types": "./dist/discord.d.ts",
-            "default": "./dist/discord.js"
         }
     },
     "files": [
         "dist/**/*.js",
-        "dist/**/*.d.ts"
+        "dist/**/*.d.ts",
+        "dist/**/*.js.map",
+        "docs/*.md"
     ],
     "engines": {
         "node": ">=22.12.0"
-    },
-    "peerDependencies": {
-        "@discordjs/opus": "^0.11.0",
-        "@discordjs/voice": "^0.19.2",
-        "discord.js": "^14.28.1",
-        "opusscript": "^0.0.8"
-    },
-    "peerDependenciesMeta": {
-        "@discordjs/opus": {
-            "optional": true
-        },
-        "@discordjs/voice": {
-            "optional": true
-        },
-        "discord.js": {
-            "optional": true
-        },
-        "opusscript": {
-            "optional": true
-        }
     },
     "dependencies": {
         "ipaddr.js": "^2.5.0",

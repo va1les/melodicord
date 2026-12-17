@@ -1,6 +1,6 @@
 # Melodicord
 
-SoundCloud search, playback, MP3 previews and audio export for Node.js. Discord support is optional.
+SoundCloud search, playback, MP3 previews and audio export for Node.js.
 
 ## Run the demo
 
@@ -88,58 +88,6 @@ Pass custom providers in `metadataProviders` and `audioProviders` to either cons
 
 - `MetadataProvider.search(query, options)` returns a promise of `TrackOptions[]`. Specify `name` for explicit selection.
 - `AudioProvider.resolve(track, signal?, purpose?)` returns a promise of `{ source, id, filename }`, `{ source, id, open }` or `undefined`. Check permission for `'playback'`, `'cache'` and `'export'` independently. Return `streamOnly: true` for a playback stream that must not be cached or exported. Use stable IDs within each source. `open(signal)` returns a promise of a Node readable stream and should respect cancellation. Custom providers must enforce their own network policy.
-
-## Discord
-
-Install the optional peers in your bot project. [Discord Voice](https://discord.js.org/docs/packages/voice/stable) includes DAVE support. The queue enables it on join. The example uses the Opus version supported by prism-media 1.3.5.
-
-```sh
-npm install discord.js@^14.28.1 @discordjs/voice@^0.19.2 opusscript@0.0.8
-```
-
-In PowerShell use `npm.cmd install` with the same arguments.
-
-Use a client with the Guilds and GuildVoiceStates intents and a bot with Connect and Speak permissions. In a CommonJS bot with an existing client and a voice channel:
-
-```js
-const { Player } = require('melodicord/discord');
-
-client.player = new Player(client, {
-    leaveOnEnd: false,
-    leaveOnEmpty: true,
-    timeout: 30000
-});
-
-client.player.on('songStarted', (queue, track) => console.log(track.title));
-client.player.on('playbackError', (queue, error) => console.error(error));
-
-async function play(channel, query) {
-    const guildId = channel.guild.id;
-    const queue = client.player.getQueue(guildId) ?? client.player.createQueue(guildId);
-    if (!queue.connection) await queue.join(channel);
-    return queue.play(query);
-}
-```
-
-Call `await play(channel, 'Gone Goose - Obviously (Original Mix)')` in your command handler and catch lookup or audio errors. Both leave options default to `true`. The empty-channel timeout is in milliseconds and defaults to zero. With `leaveOnEnd: false`, an exhausted queue stays connected and can play again.
-
-| API | Behavior |
-| --- | --- |
-| `player.search()`, `player.core` | Search with the same options as the core or access the core directly. |
-| `player.createQueue(guildId, { data })`, `getQueue(guildId)`, `deleteQueue(guildId)` | Create or reuse a queue, look it up, or stop it. A missing lookup returns null. |
-| `queue.play(queryOrTrack, { search, requestedBy, onTrackDownloadStart })` | Queue the first text result, an explicit track or a whole collection. Pass core search options in `search`. Resolves to `{ source, addedTracks, added_tracks }`. |
-| `current()`, `size()`, `isEmpty()`, `tracks` | Inspect the queue. Read `track.positionMs` or `track.getCurrentDuration()` for playback position. |
-| `skip()`, `skipTo(index)`, `remove(index)`, `shuffle()` | Skip the current track or edit upcoming tracks. Index 0 is current, index 1 is next. |
-| `setPaused(boolean)`, `setPause(boolean)`, `seek(seconds)` | Pause, resume or seek within a known duration. Seeking preserves pause. |
-| `setVolume(value)`, `setRepeatMode(mode)` | Volume ranges from 0 to 2. Repeat modes are 0 off, 1 current track and 2 queue. |
-| `clear()`, `stop()`, `leave()` | Clear cancels pending additions and playback. Stop and leave also disconnect and destroy the queue. |
-| `player.destroy()` | Stop every queue and detach the Discord listener. |
-
-The queue prepares only the current track. Unavailable playlist items emit `playbackError` and playback advances. Skipping, clearing or stopping cancels pending preparation.
-
-Player events include `songAdd`, `songStarted`, `songEnded` (queue, track), `playlistAdd` (queue, playlist with tracks), `playbackError` (queue, error), and `channelEmpty`, `clientDisconnect`, `queueEnd`, `queueDestroyed` (queue).
-
-Use `melodicord/discord` for typed imports. Legacy CommonJS `require('melodicord').Player` loads Discord lazily.
 
 ## License
 

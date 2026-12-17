@@ -11,6 +11,3 @@ export { SoundCloud, type SoundCloudOptions } from './providers/SoundCloud';
 export { YtDlp, type YtDlpOptions, type YtDlpSearchOptions, type SoundCloudMetadata, type AudioFormat } from './providers/YtDlpSearch';
 export { AudioUnavailableError } from './providers/types';
 export type { AudioLoader, AudioProvider, AudioPurpose, AudioSource, AudioStream, MetadataProvider, SearchOptions } from './providers/types';
-
-// Keep the original CommonJS import without pulling Discord into the core declarations.
-Object.defineProperty(exports, 'Player', { get: () => require('./discord').Player });

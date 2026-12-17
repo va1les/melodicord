@@ -8,7 +8,7 @@ function normalize(value = '') {
 
 function version(track: Track) {
     const title = normalize(track.title);
-    const markers = /\b(remix|mix|live|cover|instrumental|karaoke|acoustic|sped up|speed up|slowed|remaster(?:ed)?|radio edit|extended|demo|reverb)\b|ремикс|кавер|инструментал|концертная|ускоренная|замедленная/gu;
+    const markers = /\b(remix|mix|live|cover|instrumental|karaoke|acoustic|sped up|speed up|slowed|remaster(?:ed)?|radio edit|extended|demo|reverb)\b|\u0440\u0435\u043c\u0438\u043a\u0441|\u043a\u0430\u0432\u0435\u0440|\u0438\u043d\u0441\u0442\u0440\u0443\u043c\u0435\u043d\u0442\u0430\u043b|\u043a\u043e\u043d\u0446\u0435\u0440\u0442\u043d\u0430\u044f|\u0443\u0441\u043a\u043e\u0440\u0435\u043d\u043d\u0430\u044f|\u0437\u0430\u043c\u0435\u0434\u043b\u0435\u043d\u043d\u0430\u044f/gu;
     const label = normalize(track.version);
     return [...new Set([...(title.match(markers) ?? []), ...(label.match(markers) ?? [])])].sort().join(' ')
         || label;

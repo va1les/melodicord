@@ -30,7 +30,7 @@ function permalink(value: unknown): string | undefined {
 function artistFile(data: Row) {
     if (!openLicenses.has(tidy(data.license, 50).toLowerCase()) || typeof data.description !== 'string') return;
     const desc = data.description.slice(0, 8000);
-    const matches = [...desc.matchAll(/(?:^|\n)[ \t]*(?:free download|download for free|бесплатно скачать)[ \t]*[:–—-][ \t]*(https:\/\/[^\s<>"]+)/gi)];
+    const matches = [...desc.matchAll(/(?:^|\n)[ \t]*(?:free download|download for free|\u0431\u0435\u0441\u043f\u043b\u0430\u0442\u043d\u043e \u0441\u043a\u0430\u0447\u0430\u0442\u044c)[ \t]*[:–—-][ \t]*(https:\/\/[^\s<>"]+)/gi)];
     const urls = new Map<string, { url: URL; ext: string }>();
     for (const match of matches) {
         try {
@@ -67,7 +67,7 @@ function parsePage(html: string): Row | undefined {
     return rows.find(x => obj(x).hydratable === 'sound')?.data as Row | undefined;
 }
 
-const key = (s: string) => s.normalize('NFKC').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+const key = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\u0451/g, '\u0435').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const removeDownload = (s: string) => s.replace(/\s*[-–—]\s*\[?FREE\s+D(?:OWNLOAD|ONWLOAD)\b.*$/i,'').trim();
 
 function hasSignature(bytes: Buffer, ext: string) {

@@ -426,3 +426,63 @@ test('one download shares a resolve snapshot across routes but rechecks expired 
     await assert.rejects(file.open(signal), /no longer authorized/);
     assert.equal(calls.filter(path => path === '/resolve').length, 2);
 });
+
+test('warmup prepares batch lookup, ordered repeats and pages without per-track network requests', async t => {
+    const link = 'https://soundcloud.com/group/sets/album';
+    const ids = Array.from({ length: 50 }, (_, i) => String(i + 1));
+    const { cloud, calls } = apiFixture((path, params) => {
+        if (path === '/resolve') return Response.json({
+            id: 101, kind: 'playlist', public: true, is_album: true, title: 'Release', user: publication.user,
+            permalink_url: link, tracks: [...ids, ids[0]].map(id => ({ id, kind: 'track' }))
+        });
+        assert.equal(path, '/tracks');
+        const requested = params.get('ids').split(',');
+        assert.ok(requested.length <= 50);
+        return Response.json(requested.reverse().map(id => ({
+            ...publication, id, permalink_url: 'https://soundcloud.com/group/song-' + id
+        })));
+    });
+    t.mock.method(cloud.ytDlp, 'trackLinks', assert.fail);
+    const signal = AbortSignal.timeout(2000);
+    assert.equal(await cloud.warmup(signal), true);
+    assert.deepEqual((await cloud.collection(link, 'album', signal)).map(row => row.id), [...ids, ids[0]]);
+    assert.deepEqual(calls.slice(2), ['/resolve', '/tracks']);
+    assert.deepEqual((await cloud.collectionPage(link, 'album', 48, 3)).map(row => row.id), ['49', '50', '1']);
+    assert.equal(calls.length, 4);
+    await assert.rejects(cloud.warmup(AbortSignal.abort()), { name: 'AbortError' });
+});
+
+test('hydration reader cancels at the closing script across UTF-8 and marker boundaries', async () => {
+    const body = Buffer.from('<script>window.__sc_hydration=' +
+        JSON.stringify([{ hydratable: 'sound', data: { ...publication, title: 'Café' } }]) + ';</script>');
+    let reads = 0, cancelled = false;
+    const cloud = new SoundCloud({ api: false, userAgent: 'Catalog test', fetch: async (_, init) => {
+        assert.equal(init.headers['User-Agent'], 'Catalog test');
+        return new Response(new ReadableStream({
+            pull(controller) {
+                controller.enqueue(reads < body.length ? body.subarray(reads, reads + 1) : Buffer.alloc(65536));
+                reads++;
+            },
+            cancel() { cancelled = true; }
+        }, { highWaterMark: 0 }));
+    } });
+    assert.equal((await cloud.search(url))[0].title, 'Café');
+    assert.ok(cancelled);
+    assert.equal(reads, body.length);
+});
+
+test('one page of a collection excludes API substitutions without resolving the rest', async () => {
+    const link = 'https://soundcloud.com/group/sets/page';
+    const { cloud, calls } = apiFixture((path, params) => {
+        if (path === '/resolve') return Response.json({
+            id: 102, public: true, title: 'List', user: publication.user, permalink_url: link,
+            tracks: [1, 2, 3, 4].map(id => ({ id }))
+        });
+        assert.ok(['2,3', '3'].includes(params.get('ids')));
+        return Response.json([{ ...publication, id: 2 }, { ...publication, id: 3, public: false }, { ...publication, id: 4 }]);
+    });
+    const page = await cloud.collectionPage(link, 'playlist', 1, 2);
+    assert.deepEqual(page.map(row => row.id), ['2']);
+    assert.equal(calls.filter(path => path === '/tracks').length, 1);
+    await assert.rejects(cloud.collection(link, 'playlist', AbortSignal.timeout(1000), 2, 1), { code: 'INCOMPLETE_COLLECTION' });
+});

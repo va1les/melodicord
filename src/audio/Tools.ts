@@ -47,15 +47,19 @@ export async function execute(tool: keyof Tools, args: string[], options: {
 }
 
 export class Diagnostics {
-    constructor(private paths: Tools = {}) {}
+    constructor(private paths: Tools = {}, private version?: (signal?: AbortSignal) => Promise<string>) {}
 
     /** Discover installed binaries without installing or updating them. */
     async check(signal?: AbortSignal) {
         return tools.run(this.paths, async () => {
             const result: Record<keyof Tools, string | undefined> = { ffmpeg: undefined, ffprobe: undefined, ytDlp: undefined };
-            for (const name of Object.keys(result) as (keyof Tools)[]) {
+            await Promise.all((Object.keys(result) as (keyof Tools)[]).map(async name => {
                 const args = name === 'ytDlp' ? ['--ignore-config', '--no-plugin-dirs', '--version'] : ['-version'];
                 try {
+                    if (name === 'ytDlp' && this.version) {
+                        result[name] = await this.version(signal);
+                        return;
+                    }
                     const version = await execute(name, args, { signal, timeout: 10000 });
                     result[name] = version.toString().split(/\r?\n/)[0];
                 } catch (error) {
@@ -63,7 +67,7 @@ export class Diagnostics {
                     if (!(error instanceof Error)) throw error;
                     result[name] = undefined;
                 }
-            }
+            }));
             return result;
         });
     }

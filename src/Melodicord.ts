@@ -86,7 +86,6 @@ export class Melodicord extends EventEmitter<MusicEvents> {
         this.files = this.storage.files;
         this.downloader = new Downloader(options.downloadDir, error => this.logger.log('warn', failure('download', error).message));
         this.metadata = new Metadata(options.coverHosts, this.config.tools, this.cache);
-        this.diagnostics = new Diagnostics(this.config.tools);
         this.audio = new Audio(this.config.tools, new TaskQueue(this.config.audio.concurrency), (source, percent, path) => {
             this.emit('audio:progress', source, percent);
             if (path) this.emit('audio:complete', path);
@@ -102,6 +101,8 @@ export class Melodicord extends EventEmitter<MusicEvents> {
             this.soundCloud = new SoundCloud({ executable: this.config.tools.ytDlp, ...soundCloud }, this.cache);
             this.providers.register(this.soundCloud);
         }
+        const yt = this.soundCloud?.ytDlp;
+        this.diagnostics = new Diagnostics(this.config.tools, yt && (signal => yt.version(signal)));
         for (const [name, settings] of Object.entries(options.providers ?? {})) this.providers.configure(name, settings);
     }
 
@@ -120,6 +121,16 @@ export class Melodicord extends EventEmitter<MusicEvents> {
         this.lifetime.throwIfAborted();
         await mkdir(this.storage.directory, { recursive: true });
         return this;
+    }
+
+    /** Prepare public catalog access and inspect local tools on demand. */
+    async warmup(signal?: AbortSignal) {
+        const abort = this.signal(signal);
+        abort.throwIfAborted();
+        const [tools, api] = await Promise.all([this.diagnostics.check(abort),
+            this.soundCloud && this.providers.catalogs.includes(this.soundCloud) ? this.soundCloud.warmup(abort) : false]);
+        abort.throwIfAborted();
+        return { tools, api };
     }
 
     /** Inspect this instance without modifying the environment. */

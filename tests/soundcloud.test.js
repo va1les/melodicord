@@ -639,3 +639,52 @@ test('catalog API keeps profile IDs, pages tracks, filters sets and falls back o
     assert.deepEqual(await music.searchPlaylists('goose'), []);
     assert.equal(calls.at(-1), '/search/sets');
 });
+
+test('SQLite restores public search results after restart and never stores stream credentials', async t => {
+    if (!process.getBuiltinModule('node:sqlite')) return t.skip('node:sqlite unavailable');
+    const { SqliteCacheAdapter } = require('melodicord');
+    const fs = require('node:fs/promises');
+    const directory = await fs.mkdtemp(require('node:path').join(require('node:os').tmpdir(), 'sc-cache-'));
+    t.after(() => fs.rm(directory, { force: true, recursive: true }));
+    const db = require('node:path').join(directory, 'catalog.sqlite');
+    const { fetch, calls } = apiFixture(() => Response.json({ collection: [{ ...publication,
+        track_authorization: 'test-grant', media: { transcodings: [{ url: 'https://test.sndcdn.com/signed' }] } }] }));
+    for (let run = 0; run < 2; run++) {
+        const adapter = new SqliteCacheAdapter(db);
+        const sdk = new Melodicord({ cache: { adapter }, soundCloud: { fetch } });
+        try {
+            assert.equal((await sdk.search('goose'))[0].id, '12345');
+            assert.equal(calls.length, 3);
+            sdk.cache.set('soundcloud:ignored', { track_authorization: 'test-grant' });
+        } finally {
+            await sdk.dispose();
+            adapter.close();
+        }
+    }
+    const bytes = await fs.readFile(db);
+    for (const marker of ['test-grant', '/signed', '1'.repeat(32)]) assert.ok(!bytes.includes(marker));
+});
+
+test('public client refresh keeps serving the current ID until discovery finishes', async t => {
+    const { SoundCloudApi } = require('../dist/providers/SoundCloudApi');
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+    const resume = Promise.withResolvers();
+    let count = 0, pending;
+    const api = new SoundCloudApi(async url => {
+        if (url === 'https://soundcloud.com/') return '<script src="https://a-v2.sndcdn.com/test.js"></script>';
+        if (++count === 2) await resume.promise;
+        return 'client_id:"' + String(count).repeat(32) + '"';
+    }, run => pending = run(new AbortController().signal));
+    const signal = new AbortController().signal;
+    await api.getClientId(signal);
+    t.mock.timers.tick(8 * 3600000 - 600000);
+    assert.ok(pending);
+    assert.equal(await api.getClientId(signal), '1'.repeat(32));
+    resume.resolve();
+    await pending;
+    t.mock.timers.tick(600001);
+    assert.equal(await api.getClientId(signal), '2'.repeat(32));
+    api.dispose();
+    t.mock.timers.tick(8 * 3600000);
+    assert.equal(count, 2);
+});

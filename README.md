@@ -23,7 +23,7 @@ import { Melodicord, MelodicordError } from 'melodicord';
 
 const music = new Melodicord({
     storage: { directory: './music' },
-    downloads: { concurrency: 2, format: 'mp3', onConflict: 'unique' },
+    downloads: { concurrency: 2, format: 'auto', onConflict: 'unique' },
     cache: { ttl: 60000 },
     logger: { level: 'silent' }
 });
@@ -52,7 +52,7 @@ try {
 }
 ```
 
-Only save recordings and images you have permission to use. Availability can change between search and transfer. A public stream alone does not grant redistribution rights. See [SoundCloud behavior](docs/soundcloud.md).
+Use `format: 'auto'` to keep AAC, MP3 or Opus audio without re-encoding. Check `file.format` for the actual container. The default remains MP3. Only save recordings and images you have permission to use. Availability can change between search and transfer. A public stream alone does not grant redistribution rights. See [SoundCloud behavior](docs/soundcloud.md).
 
 ## Browse a catalog
 

@@ -17,7 +17,7 @@ export interface MelodicordOptions {
     audioProviders?: AudioProvider[];
     providers?: Record<string, ProviderOptions>;
     storage?: StorageOptions;
-    downloads?: Pick<DownloadOptions, 'format' | 'bitrate' | 'timeout' | 'retries' | 'maxBytes' | 'onConflict'> &
+    downloads?: Pick<DownloadOptions, 'format' | 'bitrate' | 'timeout' | 'retries' | 'maxBytes' | 'onConflict' | 'verifyEncoded'> &
         { directory?: string; concurrency?: number };
     audio?: { concurrency?: number };
     tools?: Tools;
@@ -40,7 +40,7 @@ function check(object: unknown, keys: string, scope: string) {
 /** Validate configuration without installing tools or writing files. */
 export function configure(options: MelodicordOptions) {
     check(options, 'soundCloud coverHosts localDir downloadDir metadataProviders audioProviders providers storage downloads audio tools cache logger signal', 'client');
-    check(options.downloads, 'directory concurrency timeout retries maxBytes format bitrate onConflict', 'downloads');
+    check(options.downloads, 'directory concurrency timeout retries maxBytes format bitrate onConflict verifyEncoded', 'downloads');
     check(options.storage, 'directory strategy ttl adapter', 'storage');
     check(options.logger, 'level json write', 'logger');
     check(options.tools, 'ffmpeg ffprobe ytDlp', 'tools');
@@ -54,6 +54,9 @@ export function configure(options: MelodicordOptions) {
         check(settings, 'enabled priority retries interval timeout', name);
     }
     const downloads = { concurrency: 3, format: 'mp3' as const, timeout: 120000, retries: 0, ...options.downloads };
+    if (downloads.verifyEncoded !== undefined && typeof downloads.verifyEncoded !== 'boolean') {
+        throw new ConfigurationError('INVALID_CONFIG', 'configure', 'Expected a boolean for downloads.verifyEncoded.');
+    }
     const storage = { directory: downloads.directory ?? './music', strategy: 'permanent' as const, ...options.storage };
     for (const value of [storage.directory, downloads.directory, options.localDir, options.downloadDir, ...Object.values(options.tools ?? {})]) {
         if (value !== undefined && (typeof value !== 'string' || !value.trim() || value.includes('\0'))) {

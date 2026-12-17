@@ -358,6 +358,7 @@ export class Melodicord extends EventEmitter<MusicEvents> {
                 input.album, input.albumArtist, input.trackNumber, input.trackTotal, input.releaseDate, input.thumbnail],
             resolve(settings.output), settings.filename, settings.format, settings.bitrate, settings.metadata,
             settings.preview, settings.requireCover, settings.fallback, settings.onConflict, settings.maxBytes,
+            settings.verifyEncoded, settings.preserveMP3,
             Buffer.isBuffer(settings.cover) ? createHash('sha256').update(settings.cover).digest('hex') : settings.cover
         ])).digest('hex');
         const shared = !options.signal && !settings.onTransfer && !settings.onPreview && !settings.onProgress &&

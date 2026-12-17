@@ -10,7 +10,8 @@ import { Transform } from 'node:stream';
 import type { AudioSource, AudioStream } from './providers/types';
 import type { Track } from './Track';
 import { Metadata, type MetadataOptions } from './Metadata';
-import { encodeAudio, encodePreview, formats, originalFormat, validateAudio, type AudioFormatName, type Probe } from './audio/FFmpeg';
+import { checkedDuration, encodeAudio, encodePreview, formats, originalFormat, probeAudio, validateAudio,
+    type AudioFormatName, type Probe } from './audio/FFmpeg';
 
 export interface AudioPreview {
     path: string;
@@ -48,6 +49,8 @@ export interface DownloadOptions {
     verifyDuration?: boolean;
     /** Keep compressed MP3 audio frames when the input is already a standalone MP3. */
     preserveMP3?: boolean;
+    /** Fully decode transcoded output. Input validation always runs. */
+    verifyEncoded?: boolean;
     onProgress?: (stage: 'downloaded' | 'processing' | 'processed' | 'verifying' | 'saved') => void;
     onConflict?: 'error' | 'unique' | 'overwrite';
 }
@@ -134,12 +137,14 @@ export class Downloader {
     /** Validate and atomically publish a recording after optional encoding and tagging. */
     async exportAudio(file: AudioFile, track: Track, metadata: Metadata, options: DownloadOptions,
         signal: AbortSignal, checked?: Probe) {
-        const { maxBytes = 100 * 1024 * 1024, bitrate = 192, format = 'mp3' } = options;
-        if (!formats.includes(format)) throw new Error('Unsupported audio format.');
+        const { maxBytes = 100 * 1024 * 1024, bitrate = 192, format: requested = 'mp3' } = options;
+        if (!formats.includes(requested)) throw new Error('Unsupported audio format.');
         const output = resolve(options.output);
         await mkdir(output, { recursive: true });
         const original = checked ?? await validateAudio(file.filename, track.milliseconds, signal);
         const container = originalFormat(original);
+        const automatic = original.codec === 'aac' ? 'm4a' : original.codec === 'opus' ? 'opus' : 'mp3';
+        const format = requested === 'auto' ? automatic : requested;
         const extension = '.' + (format === 'original' ? container : format);
         const temporary = join(output, '.' + randomUUID() + extension);
         const base = join(output, options.filename ? safeName(options.filename) : outputName(track));
@@ -149,9 +154,9 @@ export class Downloader {
                 ? track.audio.license + ' | ' + track.audio.url : undefined
         };
         let coverError: string | undefined;
-        const sameCodec = format === container
+        const sameCodec = (requested === 'auto' ? original.codec === format : format === container)
             || (original.codec === 'aac' && (format === 'aac' || format === 'm4a'));
-        const preservedAudio = format === 'original' || (sameCodec &&
+        const preservedAudio = format === 'original' || (requested === 'auto' ? sameCodec : sameCodec &&
             (format === 'mp3' ? options.preserveMP3 ?? options.bitrate === undefined : options.bitrate === undefined));
         const writeTags = options.metadata ?? format !== 'original';
         try {
@@ -187,11 +192,15 @@ export class Downloader {
             const { size } = await stat(temporary);
             if (!size || size > maxBytes) throw new Error('Invalid audio size or size limit exceeded.');
             reportProgress(options, 'verifying');
-            const result = await validateAudio(temporary, original.milliseconds, signal);
+            const result = preservedAudio || options.verifyEncoded === false
+                ? await probeAudio(temporary, signal) : await validateAudio(temporary, original.milliseconds, signal);
+            const milliseconds = checkedDuration(result.milliseconds, original.milliseconds);
+            if (preservedAudio && result.codec !== original.codec) throw new Error('Copied audio codec changed.');
+            signal.throwIfAborted();
             const path = await saveExport(temporary, file.filename, base, extension, options.onConflict, signal);
             reportProgress(options, 'saved');
             return { path, size, bitrate: result.bitrate, preservedAudio, format: extension.slice(1),
-                codec: result.codec, milliseconds: result.milliseconds, audio: track.audio, coverError };
+                codec: result.codec, milliseconds, audio: track.audio, coverError };
         } finally {
             await rm(temporary, { force: true });
         }

@@ -170,12 +170,14 @@ async function download(Client, build, series, remote) {
         if (remote && args.includes('--preview')) {
             if (!sdk.preview) throw new Error('Standalone preview unavailable.');
             row.kind = 'preview';
-            const clip = await sdk.preview(track, { signal });
+            row.format = format === 'auto' ? 'auto' : 'mp3';
+            const previewFormat = row.format;
+            const clip = await sdk.preview(track, { signal, previewFormat });
             row.ms = round(now() - start);
             row.duration = clip.milliseconds;
             const cached = now();
             const calls = metrics.calls;
-            await sdk.preview(track, { signal });
+            await sdk.preview(track, { signal, previewFormat });
             row.repeat = round(now() - cached);
             row.repeatCalls = metrics.calls - calls;
         } else {

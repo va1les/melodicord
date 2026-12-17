@@ -252,3 +252,36 @@ export class TaskQueue {
         if (this.running.size) await new Promise<void>(resolve => this.waiters.add(resolve));
     }
 }
+
+export type PendingReads = Map<string, { controller: AbortController; result: Promise<unknown>; readers: number }>;
+
+/** Cancel a shared request only after its last subscriber leaves. */
+export async function sharedRead<T>(pending: PendingReads, key: string, signal: AbortSignal | undefined,
+    read: (abort: AbortSignal) => Promise<T>): Promise<T> {
+    signal?.throwIfAborted();
+    let entry = pending.get(key);
+    if (!entry) {
+        const controller = new AbortController();
+        const result = read(controller.signal);
+        entry = { controller, result, readers: 0 };
+        pending.set(key, entry);
+    }
+    entry.readers++;
+    const { result } = entry;
+    let cancel: (() => void) | undefined;
+    try {
+        if (!signal) return await result as T;
+        return await new Promise<T>((resolve, reject) => {
+            cancel = () => reject(signal.reason);
+            signal.addEventListener('abort', cancel, { once: true });
+            result.then(value => resolve(value as T), reject);
+            if (signal.aborted) cancel();
+        });
+    } finally {
+        if (cancel) signal?.removeEventListener('abort', cancel);
+        if (--entry.readers === 0) {
+            pending.delete(key);
+            if (signal?.aborted) entry.controller.abort();
+        }
+    }
+}

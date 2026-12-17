@@ -84,7 +84,7 @@ function network() {
         { provider: 'soundcloud', retryable: true });
 }
 
-export async function openSoundCloud(data: Row, expected: number, signal: AbortSignal, transport: Transport) {
+export async function openSoundCloud(data: Row, expected: number, signal: AbortSignal, transport: Transport, preview = false) {
     signal.throwIfAborted();
     duration(Number(data.full_duration || data.duration), expected);
     const format = select(data, expected);
@@ -160,12 +160,16 @@ export async function openSoundCloud(data: Row, expected: number, signal: AbortS
 
     async function* progressive(response: Response) {
         const reader = response.body!.getReader();
+        const kbps = Number(/^mp3_(\d+)k/.exec(format.preset)?.[1]) || 320;
+        let remaining = preview ? Math.min(kbps, 320) * 125 * 36 : Infinity;
         try {
             for (;;) {
                 parent.throwIfAborted();
                 const { done, value } = await reader.read().catch(() => { throw network(); });
                 if (done) break;
-                yield value;
+                yield value.subarray(0, remaining);
+                remaining -= value.length;
+                if (remaining <= 0) break;
             }
         } finally { await reader.cancel().catch(() => {}); }
     }
@@ -188,8 +192,13 @@ export async function openSoundCloud(data: Row, expected: number, signal: AbortS
     } else {
         const parts = playlist((await get(url, 1024 * 1024)).toString(), url, expected);
         if (format.preset.startsWith('aac_') && parts[0]!.seconds) throw unavailable();
+        if (preview) {
+            let total = 0, count = 0;
+            while (count < parts.length && total < 30) total += parts[count++]!.seconds;
+            parts.length = count;
+        }
         stream = Readable.from(ordered(parts), { objectMode: false, signal });
     }
     stream.once('close', () => stop.abort());
-    return stream;
+    return { stream, aac: format.preset.startsWith('aac_') };
 }

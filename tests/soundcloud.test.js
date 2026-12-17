@@ -363,7 +363,7 @@ function apiFixture(respond, options = {}) {
         if (hostname === 'api-v2.soundcloud.com') assert.equal(searchParams.get('client_id'), String(generation).repeat(32));
         return respond(pathname, searchParams, init, generation);
     };
-    return { cloud: new SoundCloud({ ...options, fetch }), calls };
+    return { cloud: new SoundCloud({ ...options, fetch }), calls, fetch };
 }
 
 test('JSON catalog shares public client discovery, refreshes once and filters restricted or malformed rows', async () => {
@@ -573,4 +573,39 @@ test('native cancellation stops outstanding requests and CDN 403 permits the fal
     const fallback = t.mock.method(denied.cloud.ytDlp, 'openSoundCloudStream', async () => { throw new Error('test fallback'); });
     await assert.rejects(music.download(track, { output: require('node:os').tmpdir(), fallback: false }));
     assert.equal(fallback.mock.callCount(), 1);
+});
+
+require('./media')('preview shares three fragments, survives subscriber cancellation and expires on disposal', async t => {
+    const fs = require('node:fs/promises');
+    const directory = await fs.mkdtemp(require('node:path').join(require('node:os').tmpdir(), 'sc-preview-'));
+    t.after(() => fs.rm(directory, { force: true, recursive: true }));
+    const bytes = require('node:child_process').execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i',
+        'sine=duration=40', '-c:a', 'aac', '-movflags', 'empty_moov', '-frag_duration', '10000000', '-f', 'mp4', 'pipe:1']);
+    const offsets = [0];
+    for (let i = 0; i >= 0; ) {
+        i = bytes.indexOf('moof', i + 4);
+        if (i > 0) offsets.push(i - 4);
+    }
+    const { track, fetch, calls } = mediaFixture(path => {
+        const i = path === '/init' ? 0 : Number(path.slice(1));
+        return new Response(bytes.subarray(offsets[i], offsets[i + 1]));
+    });
+    const music = new Melodicord({ soundCloud: { fetch }, storage: { directory } });
+    t.after(() => music.dispose());
+    const controller = new AbortController();
+    const cancelled = music.preview(track, { signal: controller.signal });
+    const ready = Promise.all([music.preview(track), music.preview(track)]);
+    controller.abort();
+    await assert.rejects(cancelled, { name: 'AbortError' });
+    const [a, b] = await ready;
+    assert.deepEqual(a, b);
+    assert.ok(a.milliseconds >= 29000 && a.milliseconds <= 30100);
+    assert.equal(calls.filter(path => path === '/init').length, 1);
+    assert.ok(!calls.includes('/4'));
+    const count = calls.length;
+    assert.deepEqual(await music.preview(track), a);
+    assert.equal(calls.length, count);
+    assert.match((await music.preview(track, { previewFormat: 'auto' })).path, /\.m4a$/);
+    await music.dispose();
+    assert.deepEqual(await fs.readdir(directory), []);
 });

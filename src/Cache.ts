@@ -20,6 +20,7 @@ export interface CacheOptions {
 export class Cache {
     private entries: Map<string, CacheEntry>;
     private timer?: NodeJS.Timeout;
+    private bytes = 0;
     private hits = 0;
     private misses = 0;
 
@@ -27,7 +28,9 @@ export class Cache {
         this.entries = options.adapter ?? new Map();
         integer(options.ttl ?? 60000, 'ttl');
         integer(options.maxBytes ?? 16777216, 'maxBytes');
-        integer(options.maxEntries ?? 128, 'maxEntries');
+        integer(options.maxEntries ?? 2000, 'maxEntries');
+        for (const entry of this.entries.values()) this.bytes += entry.size;
+        if (this.entries.size) this.schedule();
     }
 
     /** Test availability without touching recency. */
@@ -55,47 +58,61 @@ export class Cache {
         return structuredClone(entry.value) as T;
     }
 
+    private lifetime(key: string, kind: CacheKind) {
+        if (this.options.ttl !== undefined) return this.options.ttl;
+        if (kind === 'search') return 600000;
+        if (kind === 'metadata') return /^(?:soundcloud:)?(?:id|isrc|set):/.test(key) ? 86400000 : 1800000;
+        return 60000;
+    }
+
+    private discard(id: string) {
+        const entry = this.entries.get(id);
+        if (!entry || !this.entries.delete(id)) return false;
+        this.bytes -= entry.size;
+        return true;
+    }
+
     /** Store a serializable value within the entry and byte limits. */
-    set(key: string, value: unknown, kind: CacheKind = 'metadata', ttl = this.options.ttl ?? 60000) {
+    set(key: string, value: unknown, kind: CacheKind = 'metadata', ttl = this.lifetime(key, kind)) {
         if (this.options.enabled === false || this.options.disabled?.includes(kind)) return false;
         integer(ttl, 'ttl');
         const id = kind + ':' + key;
         const size = serialize(value).length + Buffer.byteLength(id);
         const limit = this.options.maxBytes ?? 16777216;
         if (size > limit) return false;
-        this.entries.delete(id);
-        this.entries.set(id, { size, expires: Date.now() + ttl, value: structuredClone(value) });
-        let bytes = this.stats().bytes;
-        while (this.entries.size > (this.options.maxEntries ?? 128) || bytes > limit) {
-            const first = this.entries.keys().next().value!;
-            bytes -= this.entries.get(first)!.size;
-            this.entries.delete(first);
+        const copy = structuredClone(value);
+        this.discard(id);
+        this.entries.set(id, { size, expires: Date.now() + ttl, value: copy });
+        this.bytes += size;
+        while (this.entries.size > (this.options.maxEntries ?? 2000) || this.bytes > limit) {
+            this.discard(this.entries.keys().next().value!);
         }
         this.schedule();
         return true;
     }
 
     private schedule() {
-        clearTimeout(this.timer);
-        if (!this.entries.size) return;
-        let earliest = Infinity;
-        for (const entry of this.entries.values()) earliest = Math.min(earliest, entry.expires);
-        this.timer = setTimeout(() => this.prune(), Math.max(1, earliest - Date.now())).unref();
+        if (this.timer) return;
+        this.timer = setInterval(() => this.prune(), 30000).unref();
     }
 
     /** Invalidate an entry. */
-    delete(key: string, kind: CacheKind = 'metadata') { return this.entries.delete(kind + ':' + key); }
+    delete(key: string, kind: CacheKind = 'metadata') { return this.discard(kind + ':' + key); }
     /** Drop all entries and stop eviction. */
-    clear() { clearTimeout(this.timer); this.entries.clear(); }
+    clear() {
+        clearInterval(this.timer);
+        this.timer = undefined;
+        this.entries.clear();
+        this.bytes = 0;
+    }
     /** Evict expired entries. */
     prune() {
-        for (const [id, entry] of this.entries) if (entry.expires <= Date.now()) this.entries.delete(id);
-        this.schedule();
+        const now = Date.now();
+        for (const [id, entry] of this.entries) if (entry.expires <= now) this.discard(id);
+        if (!this.entries.size) this.clear();
     }
     /** Report serialized byte cost and hit counts. */
     stats() {
-        let bytes = 0;
-        for (const entry of this.entries.values()) bytes += entry.size;
-        return { entries: this.entries.size, hits: this.hits, misses: this.misses, bytes };
+        return { entries: this.entries.size, hits: this.hits, misses: this.misses, bytes: this.bytes };
     }
 }

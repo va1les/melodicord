@@ -64,3 +64,38 @@ test('managed files reject traversal and links, protect unrelated data and detec
     await files.deleteMany(['dir/copy.mp3', 'nested/moved.mp3']);
     assert.equal((await files.scan()).length, 1);
 });
+
+test('cache TTLs and byte accounting survive replacement, expiry, eviction and adapter reuse', t => {
+    let now = 100;
+    t.mock.method(Date, 'now', () => now);
+    const adapter = new Map([['metadata:initial', { size: 20, value: 'initial', expires: now + 50 }]]);
+    const cache = new Cache({ adapter, maxEntries: 4 });
+    t.after(() => cache.clear());
+    const verify = () => assert.equal(cache.stats().bytes, [...adapter.values()].reduce((sum, item) => sum + item.size, 0));
+    verify();
+    cache.set('query', [1], 'search');
+    cache.set('track', 'record');
+    cache.set('soundcloud:id:1', 'url');
+    cache.set('soundcloud:isrc:X', 'url');
+    assert.equal(cache.has('initial'), false);
+    cache.set('track', 'larger record');
+    verify();
+    now += 599999;
+    assert.equal(cache.has('query', 'search'), true);
+    now++;
+    assert.equal(cache.has('query', 'search'), false);
+    assert.equal(cache.has('track'), true);
+    verify();
+    now += 1200000;
+    cache.prune();
+    assert.equal(cache.has('track'), false);
+    assert.equal(cache.has('soundcloud:id:1'), true);
+    cache.delete('soundcloud:isrc:X');
+    verify();
+    now += 84600000;
+    cache.prune();
+    assert.equal(cache.stats().bytes, 0);
+    cache.set('again', 1);
+    cache.clear();
+    verify();
+});

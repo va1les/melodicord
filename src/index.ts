@@ -16,3 +16,4 @@ export { Files, type Conflict } from './Files';
 export * from './Runtime';
 export * from './Audio';
 export { Diagnostics, type Tools } from './audio/Tools';
+export { Artwork, type ImageSource, type ImageFormat } from './Artwork';

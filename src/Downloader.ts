@@ -1,3 +1,4 @@
+import { artwork } from './Artwork';
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { copyFile, link, mkdir, rename, rm, stat } from 'node:fs/promises';
@@ -48,14 +49,6 @@ export interface DownloadOptions {
 
 export function reportProgress(options: DownloadOptions, stage: Parameters<NonNullable<DownloadOptions['onProgress']>>[0]) {
     try { options.onProgress?.(stage); } catch { /* observers must not interrupt an export */ }
-}
-
-function artwork(source: string, thumbnail: string) {
-    if (source !== 'soundcloud') return thumbnail;
-    const match = /^(https:\/\/(?:i1|a1)\.sndcdn\.com\/artworks-[\w-]+)-large\.(jpe?g|png)$/i.exec(thumbnail);
-    if (!match) return thumbnail;
-    const [, base, ext] = match;
-    return [base + '-original.' + ext, base + '-t1080x1080.jpg', base + '-t500x500.jpg', thumbnail];
 }
 
 function outputName(track: Track) {

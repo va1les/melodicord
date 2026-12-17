@@ -7,7 +7,7 @@ export { Metadata, type MetadataOptions } from './Metadata';
 export { Matcher } from './Matcher';
 export { Track, type TrackOptions, type TrackAuthor, type PlaylistInfo, type CatalogArtist, type CatalogCollection } from './Track';
 export { Local } from './providers/Local';
-export { SoundCloud, type SoundCloudOptions } from './providers/SoundCloud';
+export { SoundCloud, type SoundCloudOptions, type SoundCloudSet } from './providers/SoundCloud';
 export { YtDlp, type YtDlpOptions, type YtDlpSearchOptions, type SoundCloudMetadata, type AudioFormat } from './providers/YtDlpSearch';
 export { AudioUnavailableError, ProtectedStreamError } from './providers/types';
 export type { AudioLoader, AudioProvider, AudioPurpose, AudioSource, AudioStream, MetadataProvider, SearchOptions } from './providers/types';

@@ -317,3 +317,30 @@ test('retrying a transient alternative does not reopen a protected route', async
     assert.equal(protectedRoute.mock.callCount(), 1);
     assert.equal(retry.mock.callCount(), 2);
 });
+
+test('public collections keep exact IDs, page lazily and skip changed or private recordings', async () => {
+    const calls = [];
+    const provider = new SoundCloud({fetch: async link => {
+        calls.push(link);
+        if (link.includes('/search/sets?')) return new Response(['a','b','c'].map(key =>
+            '<h2><a href="/artist/sets/' + key + '">Test</a></h2>').join(''));
+        if (link.includes('/sets/')) return new Response('<script>window.__sc_hydration = ' +
+            JSON.stringify([{hydratable:'playlist', data:{
+                id: link.endsWith('a') ? 1 : 2, permalink_url: link, sharing:'public', public: !link.endsWith('c'),
+                title:'Example', is_album:link.endsWith('a'), user:{username:'Artist'},
+                tracks:[{id:12, public:false},{id:13,policy:'SNIP'},{id:12345},{id:99999}]
+            }}]) + ';</script>');
+        if (link.startsWith('https://w.soundcloud.com/')) return new Response('<link rel="canonical" href="'+url+'">');
+        assert.equal(link,url);
+        return html(publication);
+    }});
+    const sets = await provider.searchCollections('Artist');
+    assert.deepEqual(sets.map(s=>s.type), ['album','playlist']);
+    assert.equal(calls.length,4);
+    assert.deepEqual(sets[0].trackIds,['12345','99999']);
+    const page = await provider.collectionPage(sets[0].url,'album',0,1);
+    assert.equal(page[0].album, 'Example');
+    assert.equal(page[0].id,'12345');
+    assert.deepEqual(await provider.collectionPage(sets[0].url,'album',1,1),[]);
+    await assert.rejects(provider.collectionPage('https://localhost/a/sets/b','album',0,1), /Invalid/);
+});

@@ -14,7 +14,16 @@ export interface SoundCloudOptions extends YtDlpOptions {
 }
 
 type Row = Record<string, unknown>;
-interface SoundCloudSet {
+export interface SoundCloudSet {
+    id: string;
+    url: string;
+    type: 'album' | 'playlist';
+    title: string;
+    artist: string;
+    trackIds: string[];
+}
+
+interface CachedSet {
     summary: CatalogCollection;
     tracks: { id?: string; track?: TrackOptions }[];
 }
@@ -361,7 +370,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
     }
 
     private async readSet(url: string, signal: AbortSignal) {
-        const cached = this.cache.get<SoundCloudSet>(url);
+        const cached = this.cache.get<CachedSet>(url);
         if (cached) return cached;
         const html = await this.lookup(url, signal, abort => this.page(url, abort));
         const data = html && parsePage(html, 'playlist');
@@ -373,7 +382,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
             const row = obj(item);
             const link = permalink(row.permalink_url);
             const track = link && visible(row) ? this.toTrack(link, row) : undefined;
-            const stub = !row.permalink_url && row.kind === 'track' && row.public === undefined &&
+            const stub = !row.permalink_url && (row.kind === 'track' || row.kind === undefined) && row.public === undefined &&
                 permitted(row) && streamStatus(row) !== 'protected';
             return { id: track || stub ? identifier(row.id) : undefined, track };
         });
@@ -391,7 +400,24 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         return { summary, tracks };
     }
 
-    async searchCollections(query: string, type: 'album' | 'playlist', limit: number, signal: AbortSignal) {
+    async searchCollections(query: string, signal?: AbortSignal): Promise<SoundCloudSet[]>;
+    async searchCollections(query: string, type: 'album' | 'playlist', limit: number, signal: AbortSignal): Promise<CatalogCollection[]>;
+    async searchCollections(query: string, type?: 'album' | 'playlist' | AbortSignal, limit = 10,
+        signal: AbortSignal = new AbortController().signal) {
+        if (typeof type !== 'string') {
+            const abort = type ?? signal;
+            abort.throwIfAborted();
+            const input = query.trim();
+            if (!input || input.length > 240 || /\p{Cc}/u.test(input)) return [];
+            const links = await this.catalogLinks(input, 'playlist', abort);
+            const sets = await batch(links, url => this.readSet(url, abort), abort);
+            return sets.flatMap(set => {
+                if (!set) return [];
+                const { id, url, type, title, author } = set.summary;
+                const trackIds = set.tracks.slice(0, 500).flatMap(row => row.id ? [row.id] : []);
+                return trackIds.length ? [{ id, url, type, title, artist: author.name, trackIds }] : [];
+            });
+        }
         const links = await this.catalogLinks(query, type, signal);
         const results: CatalogCollection[] = [];
         for (let i = 0; i < links.length && results.length < limit; i += 4) {
@@ -400,6 +426,32 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
             for (const set of sets) if (set?.summary.type === type) results.push(set.summary);
         }
         return results.slice(0, limit);
+    }
+
+    /** Read a page of the public track IDs returned by the mixed set search. */
+    async collectionPage(url: string, type: 'album' | 'playlist', offset: number, limit: number,
+        signal: AbortSignal = new AbortController().signal) {
+        integer(offset, 'offset', 0);
+        integer(limit, 'limit', 1, 12);
+        signal.throwIfAborted();
+        const link = permalink(url, 'set');
+        if (!link) throw new ValidationError('INVALID_QUERY', 'collectionPage', 'Invalid public SoundCloud set URL.');
+        const set = await this.readSet(link, signal);
+        if (!set || set.summary.type !== type) return [];
+        const entries = set.tracks.slice(0, 500).filter(row => row.id).slice(offset, offset + limit);
+        const tracks = await batch(entries, async item => {
+            const id = item.id!;
+            let page = permalink(this.cache.get<string>('soundcloud:id:' + id)) ?? item.track?.url;
+            if (!page) {
+                const widget = 'https://w.soundcloud.com/player/?url=' + encodeURIComponent('https://api.soundcloud.com/tracks/' + id);
+                const html = await this.lookup(widget, signal, abort => this.page(widget, abort));
+                page = permalink(/<link\s+rel="canonical"\s+href="([^"]+)"/i.exec(html ?? '')?.[1]);
+            }
+            if (!page) return;
+            const track = await this.catalogTrack(page, signal);
+            if (track?.id === id) return inCollection(track, set.summary, set.tracks.indexOf(item) + 1);
+        }, signal);
+        return tracks.filter(track => track !== undefined);
     }
 
     /** Enrich only when one release from this uploader contains the exact track ID. */

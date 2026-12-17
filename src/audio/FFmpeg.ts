@@ -104,12 +104,17 @@ export async function encodePreview(source: Readable, path: string, signal: Abor
         '-ac', '2', '-ar', '44100', '-c:a', 'libmp3lame', '-b:a', '128k', path
     ], { windowsHide: true, signal, stdio: ['pipe', 'ignore', 'ignore'] });
     // FFmpeg closes stdin at 30 seconds. Only detach this branch of the transfer.
-    const detach = () => source.unpipe(child.stdin);
+    const branch = new PassThrough();
+    // Drain the branch even when stdin closes while the source waits for drain.
+    const detach = () => {
+        branch.unpipe(child.stdin);
+        branch.resume();
+    };
     child.stdin.on('error', detach);
     child.stdin.once('close', detach);
     child.on('error', detach);
     const closed = new Promise<number | null>(resolve => child.once('close', resolve));
-    source.pipe(child.stdin);
+    source.pipe(branch).pipe(child.stdin);
     if (await closed !== 0) throw new Error('Cannot create a preview from this stream.');
     const milliseconds = await getDuration(path, signal);
     if (!milliseconds || milliseconds > 30100) throw new Error('Invalid preview duration.');

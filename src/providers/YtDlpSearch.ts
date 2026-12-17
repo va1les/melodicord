@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { AudioUnavailableError, ProtectedStreamError } from './types';
 import { ProviderError } from '../Runtime';
@@ -324,14 +327,32 @@ export class YtDlp {
                 'before_dl:melodicord:%(.{id,format_id,ext,duration,has_drm,is_preview,format_note})j');
         }
         signal.throwIfAborted();
-        const child = spawn(this.executable, [...args, '--', url], {
-            shell: false, windowsHide: true, env: childEnvironment(), stdio: ['ignore', 'pipe', 'pipe']
-        });
+        // Native HLS writes fragment files in cwd even with stdout as the destination.
+        const cwd = streamCheck ? await mkdtemp(join(tmpdir(), 'melodicord-hls-')) : undefined;
+        const cleanup = async () => {
+            if (cwd) await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
+        };
+        const executable = cwd && /[\\/]/.test(this.executable) ? resolve(this.executable) : this.executable;
+        let child;
+        try {
+            signal.throwIfAborted();
+            child = spawn(executable, [...args, '--', url], {
+                cwd, shell: false, windowsHide: true, env: childEnvironment(), stdio: ['ignore', 'pipe', 'pipe']
+            });
+        } catch (error) {
+            await cleanup();
+            throw error;
+        }
         let diagnostic = '';
         let spawnError: Error | undefined;
         child.stderr.setEncoding('utf8').on('data', chunk => diagnostic = (diagnostic + chunk).slice(-4096));
         child.on('error', () => spawnError = new Error('Cannot start yt-dlp.'));
-        const closed = new Promise<number | null>(resolve => child.once('close', resolve));
+        const closed = new Promise<number | null>(resolve => child.once('close', resolve))
+            .then(async code => {
+                try { await cleanup(); }
+                catch { spawnError ??= new Error('Cannot remove temporary fragment directory.'); }
+                return code;
+            });
         const stop = () => {
             signal.removeEventListener('abort', stop);
             if (child.exitCode === null && !child.killed) child.kill();

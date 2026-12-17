@@ -19,6 +19,8 @@ Use one-based `page` with `limit`, or zero-based `offset`. Limits apply after de
 
 ## Albums, playlists and artists
 
+For applications using mixed SoundCloud results, `client.soundCloud.searchCollections(query, signal)` returns `SoundCloudSet[]` with `id`, `type`, `url`, `title`, `artist` and ordered `trackIds` from the first 500 entries. Check that SoundCloud is enabled first. Use `client.soundCloud.collectionPage(url, type, offset, limit, signal)` for up to 12 items from that filtered list. Offset starts at zero. Missing or changed recordings can shorten a page. Use the client-level collection API for strict validation of every entry.
+
 The SoundCloud catalog shares in-flight reads per client. `soundCloud.concurrency` sets the request limit from 1 to 8, default 8. Completion order does not affect result order. Cancelling one caller leaves other readers active. A 429 response blocks further page requests for the Retry-After interval, or one second if omitted. Successful normalized track metadata is cached by canonical URL. A failed page cannot populate that cache or the complete query cache. Direct links and access checks still revalidate.
 
 These queries return separate typed lists. Each accepts `{ source, limit, signal }` and uses the first capable catalog by default. Use `source: 'soundcloud'` to select it explicitly.

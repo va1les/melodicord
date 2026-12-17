@@ -15,6 +15,32 @@ function fakeProcess() {
     return child;
 }
 
+test('parallel public transfers isolate and clean native HLS fragments', async t => {
+    const { existsSync, writeFileSync } = require('node:fs');
+    const { join, resolve } = require('node:path');
+    const yt = new YtDlp({ executable: './bin/yt-dlp' });
+    const dirs = [];
+    t.mock.method(processModule, 'spawn', (file, args, options) => {
+        assert.equal(file, resolve('./bin/yt-dlp'));
+        const child = fakeProcess();
+        dirs.push(options.cwd);
+        writeFileSync(join(options.cwd, '--Frag1'), 'fragment', { flag: 'wx' });
+        queueMicrotask(() => {
+            child.stderr.write('melodicord:{"id":"123","duration":60,"format_id":"hls_aac_160k","ext":"m4a"}\n');
+            child.stdout.end('bytes');
+            child.emit('close', 0);
+        });
+        return child;
+    });
+    const transfer = async () => {
+        const stream = await yt.openSoundCloudStream('https://soundcloud.com/artist/song', '123', 60000, AbortSignal.timeout(5000));
+        await stream.toArray();
+    };
+    await Promise.all([transfer(), transfer()]);
+    assert.equal(new Set(dirs).size, 2);
+    for (const dir of dirs) assert.equal(existsSync(dir), false);
+});
+
 test('yt-dlp file mode selects only official downloads, enforces identity and rejects partial process output', async t => {
     const yt = new YtDlp();
     const url = 'https://soundcloud.com/artist/song';

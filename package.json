@@ -1,6 +1,6 @@
 {
     "name": "melodicord",
-    "version": "1.0.3",
+    "version": "2.0.0",
     "description": "Modular music SDK for TypeScript and Node.js. Search, download, organize and process audio.",
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",

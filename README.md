@@ -2,23 +2,19 @@
 
 **Open-source modular music engine for TypeScript.** Search catalogs, download authorized audio, edit recordings and organize local collections with Node.js. Processing and network access run on your machine. The SDK needs no Melodicord account, server, proxy or telemetry.
 
-This branch contains the v2 API in development. The public 1.x npm package has a different API. Until the next release, install a tarball from this branch.
+Version 2 replaces the original Discord API with a standalone SDK. Projects using the old Player or Queue should review the [migration notes](https://github.com/va1les/melodicord/blob/dev/v2/CHANGELOG.md) before upgrading.
 
 ## Installation
 
 Use Node.js 22.12 or later. Install FFmpeg and ffprobe for processing, validation and file export. Install [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases) for SoundCloud transfers and fallback search. The SDK does not download tools or change PATH.
 
 ```sh
-git clone --branch dev/v2 https://github.com/va1les/melodicord.git
-cd melodicord
-npm ci
-npm test
-npm pack
+npm install melodicord@2
 ```
 
-In your application run `npm install /path/to/melodicord-1.0.3.tgz` using the path printed by `npm pack`. TypeScript users should install `@types/node`. Named ESM imports and CommonJS `require('melodicord')` are supported. Import a single module with `import { Audio } from 'melodicord/audio'`.
+TypeScript users should install `@types/node`. Named ESM imports and CommonJS `require('melodicord')` are supported. Import a single module with `import { Audio } from 'melodicord/audio'`.
 
-On Windows use `npm.cmd` if PowerShell blocks npm.ps1. Run `npm run diagnose` or `npm run demo -- --preview` in the checkout. The demo reads an optional [.env](.env.example). The library does not load it. Enter a query or a public permalink, choose a track by number and check the output path. No player starts.
+On Windows use `npm.cmd` if PowerShell blocks npm.ps1. Run `npm run diagnose` or `npm run demo -- --preview` in the checkout. The demo reads an optional [.env](https://github.com/va1les/melodicord/blob/dev/v2/.env.example). The library does not load it. Enter a query or a public permalink, choose a track by number and check the output path. No player starts.
 
 ## Quick start
 
@@ -140,11 +136,19 @@ SoundCloud is the only built-in online provider. Register additional adapters to
 | [Files, tracks and playlists](docs/library.md) | Managed paths, external imports, collection exchange |
 | [Runtime](docs/runtime.md) | Configuration, storage, cache, tasks, events, errors, lifecycle and deployment |
 
-See [Node.js](examples/local.mjs), [TypeScript](examples/library.ts), [Telegram integration](examples/telegram.mjs) and [Web API integration](examples/web.mjs). No platform dependencies are required by the core.
+See [Node.js](https://github.com/va1les/melodicord/blob/dev/v2/examples/local.mjs), [TypeScript](https://github.com/va1les/melodicord/blob/dev/v2/examples/library.ts), [Telegram integration](https://github.com/va1les/melodicord/blob/dev/v2/examples/telegram.mjs) and [Web API integration](https://github.com/va1les/melodicord/blob/dev/v2/examples/web.mjs). No platform dependencies are required by the core.
 
 ## Development
 
-Run `npm run typecheck`, `npm test`, `npm run build` and `npm pack --dry-run`. See [contributing](CONTRIBUTING.md), [security](SECURITY.md) and [changes](CHANGELOG.md).
+```sh
+git clone --branch dev/v2 https://github.com/va1les/melodicord.git
+cd melodicord
+npm ci
+npm test
+npm pack
+```
+
+Run `npm run typecheck`, `npm test`, `npm run build` and `npm pack --dry-run`. See [contributing](https://github.com/va1les/melodicord/blob/dev/v2/CONTRIBUTING.md), [security](https://github.com/va1les/melodicord/blob/dev/v2/SECURITY.md) and [changes](https://github.com/va1les/melodicord/blob/dev/v2/CHANGELOG.md).
 
 ## License
 

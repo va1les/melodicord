@@ -300,35 +300,30 @@ export class YtDlp {
         const excluded = '(?i)preview|snipp|sample|excerpt';
         const format = `ba[format_id~='(?i)^(hls|http|progressive)_'][ext~='^(m4a|aac|mp3|opus|ogg)$']`
             + `[format_id!~='${excluded}'][format_note!~=?'${excluded}']`;
-        return this.transfer(url, id, format, signal, { milliseconds, report });
+        return this.transfer(url, id, format, signal, report, milliseconds);
     }
 
     /** Open an enabled native download after verifying the recording ID. */
     async openDownload(url: string, id: string, signal: AbortSignal,
-        report: (message: string) => void = () => {}) {
-        const info = await this.inspect(url, signal);
-        if (info.id !== id) throw new Error('yt-dlp recording ID changed.');
-        report(info.formats.map(f => f.id + ' ' + f.ext + ' (' + f.kind + ')').join(', ') || 'No formats.');
-        const selected = info.formats.find(f => f.kind === 'original')?.id;
-        if (info.formats.length && info.formats.every(f => f.kind === 'protected')) throw new ProtectedStreamError();
-        if (!selected) throw new AudioUnavailableError('No authorized download exposed by yt-dlp.');
-        return this.transfer(url, id, selected, signal);
+        report: (message: string) => void = () => {}, milliseconds?: number) {
+        return this.transfer(url, id, 'download', signal, report, milliseconds);
     }
 
     private async transfer(url: string, id: string, format: string, signal: AbortSignal,
-        streamCheck?: { milliseconds: number; report: (message: string) => void }) {
-        const args = [...this.args(url, !!streamCheck), '-f', format, '--no-part', '--no-continue', '--no-simulate',
+        report: (message: string) => void, expected?: number) {
+        const native = format === 'download';
+        const unavailable = () => new AudioUnavailableError(native ? 'No authorized download exposed by yt-dlp.'
+            : 'No full public SoundCloud stream.');
+        const args = [...this.args(url, !native), '-f', format, '--no-part', '--no-continue', '--no-simulate',
             '--abort-on-unavailable-fragments', '--fragment-retries', '2',
             '--fixup', 'never', '--downloader', 'native', '-o', '-'];
         if (!/^\d+$/.test(id)) throw new Error('Invalid track ID.');
         args.push('--match-filters', 'id=' + id);
-        if (streamCheck) {
-            args.push('-S', 'abr,tbr', '--concurrent-fragments', '3', '--print',
-                'before_dl:melodicord:%(.{id,format_id,ext,duration,has_drm,is_preview,format_note})j');
-        }
+        if (!native) args.push('-S', 'abr,tbr', '--concurrent-fragments', '3');
+        args.push('--print', 'before_dl:melodicord:%(.{id,format_id,ext,duration,has_drm,is_preview,format_note})j');
         signal.throwIfAborted();
         // Native HLS writes fragment files in cwd even with stdout as the destination.
-        const cwd = streamCheck ? await mkdtemp(join(tmpdir(), 'melodicord-hls-')) : undefined;
+        const cwd = native ? undefined : await mkdtemp(join(tmpdir(), 'melodicord-hls-'));
         const cleanup = async () => {
             if (cwd) await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
         };
@@ -358,47 +353,48 @@ export class YtDlp {
             if (child.exitCode === null && !child.killed) child.kill();
         };
         signal.addEventListener('abort', stop, { once: true });
-        if (streamCheck) {
-            // With -o -, yt-dlp prints the selected format to stderr before writing audio to stdout.
-            try {
-                const header = await new Promise<string>((resolve, reject) => {
-                    const timer = setTimeout(() => reject(failure('timed out')), 30000);
-                    const check = () => {
-                        const row = /^melodicord:(.+)\r?\n/m.exec(diagnostic);
-                        if (!row) return;
-                        clearTimeout(timer);
-                        child.stderr.off('data', check);
-                        resolve(row[1]!);
-                    };
-                    child.stderr.on('data', check);
-                    closed.then(code => {
-                        clearTimeout(timer);
-                        reject(signal.reason ?? spawnError ?? (code === 0
-                            ? new AudioUnavailableError('No matching full public SoundCloud stream.')
-                            : failure(diagnostic)));
-                    });
+        // With -o -, yt-dlp prints the selected format to stderr before writing audio to stdout.
+        try {
+            const header = await new Promise<string>((resolve, reject) => {
+                const timer = setTimeout(() => reject(failure('timed out')), 30000);
+                const check = () => {
+                    const row = /^melodicord:(.+)\r?\n/m.exec(diagnostic);
+                    if (!row) return;
+                    clearTimeout(timer);
+                    child.stderr.off('data', check);
+                    resolve(row[1]!);
+                };
+                child.stderr.on('data', check);
+                closed.then(code => {
+                    clearTimeout(timer);
+                    const error = failure(diagnostic);
+                    reject(signal.reason ?? spawnError ?? (code === 0 || (native && error.code === 'FORMAT_UNAVAILABLE')
+                        ? unavailable() : error));
                 });
-                signal.throwIfAborted();
-                const data = JSON.parse(header);
-                if (String(data.id) !== id) throw new Error('SoundCloud recording ID changed.');
-                if (data.has_drm === true) throw new ProtectedStreamError();
-                const expected = streamCheck.milliseconds;
-                if (!Number.isFinite(data.duration) || data.duration <= 0 ||
-                    Math.abs(data.duration * 1000 - expected) > Math.min(3000, Math.max(150, expected * 0.02))) {
-                    throw new AudioUnavailableError('SoundCloud stream duration does not match the recording.');
-                }
-                const selected = text(data.format_id, 80);
-                if (!selected || !/^(hls|http|progressive)_[\w.-]+$/i.test(selected) ||
-                    !['m4a', 'aac', 'mp3', 'opus', 'ogg'].includes(data.ext) || data.has_drm || data.is_preview ||
-                    /preview|snipp|sample|excerpt/i.test(selected + ' ' + (data.format_note ?? ''))) {
-                    throw new AudioUnavailableError('No full public SoundCloud stream.');
-                }
-                streamCheck.report(selected);
-            } catch (error) {
-                child.stdout.destroy();
-                stop();
-                throw error;
+            });
+            signal.throwIfAborted();
+            let data;
+            try { data = JSON.parse(header); }
+            catch { throw unavailable(); }
+            if (!data || typeof data !== 'object') throw unavailable();
+            if (String(data.id) !== id) throw new Error('SoundCloud recording ID changed.');
+            if (data.has_drm === true) throw new ProtectedStreamError();
+            if (!Number.isFinite(data.duration) || data.duration <= 0 ||
+                (expected !== undefined && Math.abs(data.duration * 1000 - expected) > Math.min(3000, Math.max(150, expected * 0.02)))) {
+                throw new AudioUnavailableError('SoundCloud stream duration does not match the recording.');
             }
+            const selected = text(data.format_id, 80);
+            const eligible = native ? selected === 'download' : selected && /^(hls|http|progressive)_[\w.-]+$/i.test(selected)
+                && ['m4a', 'aac', 'mp3', 'opus', 'ogg'].includes(data.ext);
+            if (!selected || !eligible || data.has_drm || data.is_preview ||
+                /preview|snipp|sample|excerpt/i.test(selected + ' ' + (data.format_note ?? ''))) {
+                throw unavailable();
+            }
+            report(selected);
+        } catch (error) {
+            child.stdout.destroy();
+            stop();
+            throw error;
         }
         const stream = Readable.from((async function* () {
             try {

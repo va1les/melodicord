@@ -283,9 +283,10 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         return Buffer.concat(chunks).toString('utf8');
     }
 
-    private async info(url: string, signal?: AbortSignal) {
-        const html = await this.page(url, signal);
-        const data = html && parsePage(html);
+    private async info(url: string, signal = new AbortController().signal, resolve = true) {
+        const api = resolve && this.#api ? await this.apiRead(signal, client => client.resolve(url, signal)) : undefined;
+        const data = api ? api.value : parsePage(await this.page(url, signal) ?? '');
+        if (data?.kind && data.kind !== 'track') return;
         if (!data || permalink(data.permalink_url) !== url || !visible(data)) return;
         return data;
     }
@@ -296,7 +297,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         if (cached) return cached;
         const shared = this.pending.has(key);
         const result = await this.lookup(key, signal, async abort => {
-            const data = await this.info(url, abort);
+            const data = await this.info(url, abort, false);
             const track = data && this.toTrack(url, data);
             if (track) this.cache.set(key, track);
             return track;
@@ -613,35 +614,44 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
     /** Build the eligible routes for this recording. */
     loaders(track: Track): AudioLoader[] {
         const loaders: AudioLoader[] = [];
+        let snapshot: { url: string; created: number; data?: Row };
+        const read = async (url: string, signal?: AbortSignal) => {
+            signal?.throwIfAborted();
+            if (snapshot?.url === url && Date.now() - snapshot.created < 60000) return snapshot.data;
+            const data = await this.lookup('direct:' + url, signal, abort => this.info(url, abort));
+            snapshot = { url, created: Date.now(), data };
+            return data;
+        };
         if (track.downloadAccess === 'platform-button' || track.downloadAllowed) {
             loaders.push({ name: 'yt-dlp', resolve: async (signal, report) => {
                 const url = permalink(track.url);
                 if (!url || !track.id || track.from !== this.name) return;
-                const data = await this.info(url, signal);
+                const data = await read(url, signal);
                 if (!data || String(data.id) !== track.id || !track.milliseconds) {
                     throw new AudioUnavailableError('Missing, restricted or changed SoundCloud recording.');
                 }
                 if (data.downloadable !== true || data.has_downloads_left !== true) return;
                 const id = track.id;
                 return { source: this.name, id, url, license: tidy(data.license, 50),
-                    open: (abort: AbortSignal) => this.ytDlp.openDownload(url, id, abort, report) };
+                    open: (abort: AbortSignal) => this.ytDlp.openDownload(url, id, abort, report, track.milliseconds) };
             } });
         }
-        if (track.downloadAllowed) loaders.push({ name: 'publisher', resolve: signal => this.publisher(track, signal) });
+        if (track.downloadAllowed) loaders.push({ name: 'publisher', resolve: signal => this.publisher(track, signal, read) });
         if (!loaders.length && track.streamStatus === 'preview') checkStream(track.streamStatus);
         if (track.playbackAvailable && track.streamStatus !== 'protected' && track.streamStatus !== 'preview') loaders.push({
-            name: 'yt-dlp/stream', resolve: (signal, report) => this.stream(track, signal, 'export', report)
+            name: 'yt-dlp/stream', resolve: (signal, report) => this.stream(track, signal, 'export', report, read)
         });
         return loaders;
     }
 
-    private async stream(track: Track, signal?: AbortSignal, purpose?: AudioPurpose, report?: (message: string) => void) {
+    private async stream(track: Track, signal?: AbortSignal, purpose?: AudioPurpose,
+        report?: (message: string) => void, read = this.info.bind(this)) {
         const url = permalink(track.url);
         const { id, milliseconds } = track;
         if (!url || !id || !milliseconds || track.from !== this.name) return;
         checkStream(track.streamStatus);
         if (!track.playbackAvailable) return;
-        const data = await this.info(url, signal);
+        const data = await read(url, signal);
         if (!data || String(data.id) !== id) return;
         checkStream(streamStatus(data));
         if (data.streamable !== true) return;
@@ -654,18 +664,18 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         return await this.publisher(track, signal) ?? this.stream(track, signal, purpose);
     }
 
-    private async publisher(track: Track, signal?: AbortSignal) {
+    private async publisher(track: Track, signal?: AbortSignal, read = this.info.bind(this)) {
         if (track.from !== this.name || !track.id || !track.downloadAllowed) return;
         const url = permalink(track.url);
         if (!url) return;
-        const data = await this.info(url,signal);
+        const data = await read(url, signal);
         const granted = data ? this.toTrack(url,data) : undefined;
         if (!granted || granted.id !== track.id || !granted.downloadAllowed) return;
         const id = granted.id;
         return { source: this.name, id, license: granted.license, url,
             open: async (abort: AbortSignal) => {
                 // Check the current publisher declaration again at the moment of export.
-                const fresh = await this.info(url,abort);
+                const fresh = await read(url, abort);
                 const file = fresh && String(fresh.id) === id ? artistFile(fresh) : undefined;
                 if (!file) throw new AudioUnavailableError('The artist file is no longer authorized.');
                 const response = await openMedia(file.url, audioHosts, abort, 4).catch(async (error: unknown) => {

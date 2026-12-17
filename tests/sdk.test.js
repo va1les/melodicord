@@ -1,3 +1,4 @@
+const mediaTest = require('./media');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
@@ -59,7 +60,7 @@ test('registry state, aliases, concurrency, field search, pagination, collection
     await second.dispose();
 });
 
-test('batch downloads coalesce, cache reuse checks the target, storage stays scoped and events report progress', async t => {
+mediaTest('batch downloads coalesce, cache reuse checks the target, storage stays scoped and events report progress', async t => {
     const { output, path } = await fixture(t);
     const client = new Melodicord({ soundCloud: false, storage: { directory: output } });
     let opens = 0;
@@ -88,7 +89,7 @@ test('batch downloads coalesce, cache reuse checks the target, storage stays sco
     assert.ok((await readFile(next.path)).length);
 });
 
-test('external import, local metadata, playlist interchange, TTL and temporary disposal', async t => {
+mediaTest('external import, local metadata, playlist interchange, TTL and temporary disposal', async t => {
     const { output, path, dir } = await fixture(t);
     const client = new Melodicord({ localDir: output, storage: { directory: output, strategy: 'ttl', ttl: 150 } });
     await client.initialize();

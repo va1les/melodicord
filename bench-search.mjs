@@ -11,7 +11,7 @@ const args = process.argv.slice(2);
 const fixtures = args.includes('--fixtures');
 const network = !fixtures && process.env.MELODICORD_NETWORK === '1';
 const code = error => typeof error.code === 'string' ? error.code : error.name;
-const rounds = Number(args[0] ?? 5);
+const rounds = Number(args[0]?.startsWith('--') ? 5 : args[0] ?? 5);
 const builds = { current: Melodicord };
 if (args[1] && !args[1].startsWith('--')) builds.baseline = (await import(args[1])).Melodicord;
 const executable = process.env.MELODICORD_YTDLP || (existsSync('.cache/tools/yt-dlp.exe')
@@ -53,7 +53,7 @@ function catalog(q) {
 }
 
 function reset() {
-    metrics = { calls: 0, failures: 0, htmlBytes: 0, trackBytes: 0, bytes: 0, ffmpeg: 0, ffprobe: 0, decodes: 0, ytDlp: 0 };
+    metrics = { calls: 0, api: 0, cdn: 0, failures: 0, htmlBytes: 0, trackBytes: 0, bytes: 0, ffmpeg: 0, ffprobe: 0, decodes: 0, ytDlp: 0 };
 }
 
 // Count only the SDK's HTTP transport. Child process arguments and URLs stay private.
@@ -61,6 +61,9 @@ async function request(url, init, replay) {
     if (!network && !replay) throw new Error('Network disabled.');
     const m = metrics;
     m.calls++;
+    const host = new URL(url).hostname;
+    if (host === 'api-v2.soundcloud.com') m.api++;
+    if (host.endsWith('.sndcdn.com') || host.endsWith('.media-streaming.soundcloud.cloud')) m.cdn++;
     try {
         const response = replay ? replay(url) : await fetch(url, init);
         if (!response.ok) m.failures++;
@@ -131,7 +134,7 @@ async function measure(Client, build, q, series) {
 async function download(Client, build, series, remote) {
     const kind = remote ? 'stream' : 'fixture';
     const sdk = new Client({ downloadDir: join(root, 'staging'), storage: { directory: root },
-        ...(remote ? { soundCloud: { fetch: request, executable } } : { audioProviders: [{
+        ...(remote ? { soundCloud: { fetch: request, executable, ...(args.includes('--native') ? { native: true } : {}) } } : { audioProviders: [{
             name: 'fixture', async resolve() {
                 return { source: 'fixture', id: '1', async open() { return createReadStream(source); } };
             }
@@ -164,19 +167,33 @@ async function download(Client, build, series, remote) {
         row.lookupCalls = metrics.calls;
         reset();
         start = now();
-        const file = await sdk.download(track, { format, signal, fallback: false, onConflict: 'unique',
-            onDebug: e => { if (e.status === 'checking') mark('resolve'); },
-            onProgress: stage => mark(stage) });
-        row.ms = round(now() - start);
-        row.duration = file.milliseconds;
-        row.copy = file.preservedAudio;
-        const elapsed = (a, b) => round(times[b] - times[a]);
-        row.resolve = elapsed('resolve', 'transfer');
-        row.transfer = elapsed('transfer', 'validate');
-        row.validate = round(elapsed('validate', 'downloaded') + elapsed('verifying', 'publish'));
-        row.encode = elapsed('processing', 'processed');
-        row.save = round(elapsed('processed', 'verifying') + elapsed('publish', 'saved'));
-        await rm(file.path);
+        if (remote && args.includes('--preview')) {
+            if (!sdk.preview) throw new Error('Standalone preview unavailable.');
+            row.kind = 'preview';
+            const clip = await sdk.preview(track, { signal });
+            row.ms = round(now() - start);
+            row.duration = clip.milliseconds;
+            const cached = now();
+            const calls = metrics.calls;
+            await sdk.preview(track, { signal });
+            row.repeat = round(now() - cached);
+            row.repeatCalls = metrics.calls - calls;
+        } else {
+            const file = await sdk.download(track, { format, signal, fallback: false, onConflict: 'unique',
+                onDebug: e => { if (e.status === 'checking') mark('resolve'); },
+                onTransfer: () => { row.firstByte ??= round(now() - start); },
+                onProgress: stage => { mark(stage); if (stage === 'downloaded') row.downloaded = round(now() - start); } });
+            row.ms = round(now() - start);
+            row.duration = file.milliseconds;
+            row.copy = file.preservedAudio;
+            const elapsed = (a, b) => round(times[b] - times[a]);
+            row.resolve = elapsed('resolve', 'transfer');
+            row.transfer = elapsed('transfer', 'validate');
+            row.validate = round(elapsed('validate', 'downloaded') + elapsed('verifying', 'publish'));
+            row.encode = elapsed('processing', 'processed');
+            row.save = round(elapsed('processed', 'verifying') + elapsed('publish', 'saved'));
+            await rm(file.path);
+        }
     } catch (e) {
         row.error = code(e);
         row.ms = round(now() - (start ?? started));
@@ -187,15 +204,45 @@ async function download(Client, build, series, remote) {
     report(row);
 }
 
+async function catalogSearch(Client, build, series) {
+    const sdk = new Client({ soundCloud: { fetch: request } });
+    try {
+        reset();
+        await sdk.warmup();
+        for (const [flag, method] of [['--artists', 'searchArtists'], ['--albums', 'searchAlbums']]) {
+            if (!args.includes(flag)) continue;
+            reset();
+            const start = now();
+            const row = { build, series, method };
+            try {
+                const results = await sdk[method]('PHARAOH', { limit: 5, signal: AbortSignal.timeout(15000) });
+                row.count = results.length;
+            } catch (e) { row.error = code(e); }
+            report({ ...row, ms: round(now() - start) });
+        }
+    } finally { await sdk.dispose(); }
+}
+
 try {
+    const catalogOnly = args.includes('--artists') || args.includes('--albums');
+    const mediaOnly = args.includes('--native') || args.includes('--preview');
+    if ((catalogOnly || mediaOnly) && !network) throw new Error('Set MELODICORD_NETWORK=1 for live modes.');
     if (!Number.isInteger(rounds) || rounds < 1 || rounds > 10) throw new Error('Use 1 to 10 rounds.');
-    if (!args.includes('--search-only')) {
+    if (!catalogOnly && !mediaOnly && !args.includes('--search-only')) {
         childProcess.execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=210',
             '-c:a', 'libmp3lame', '-b:a', '128k', source], { windowsHide: true });
     }
     for (let series = 1; series <= rounds; series++) {
         const order = Object.entries(builds);
         if ((series % 2 === 0) !== args.includes('--baseline-first')) order.reverse();
+        if (catalogOnly || mediaOnly) {
+            for (const [build, Client] of order) {
+                if (catalogOnly) await catalogSearch(Client, build, series);
+                if (mediaOnly) await download(Client, build, series, true);
+                await delay(1200);
+            }
+            continue;
+        }
         if ((network || fixtures) && !args.includes('--download-only')) {
             for (const q of queries) for (const [build, Client] of order) {
                 await measure(Client, build, q, series);

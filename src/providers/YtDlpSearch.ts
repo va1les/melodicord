@@ -211,10 +211,12 @@ export class YtDlp {
         this.executable = options.executable || 'yt-dlp';
     }
 
+    /** Search public metadata with the configured executable. */
     search(query: string, options: Omit<YtDlpSearchOptions, 'executable'> = {}) {
         return searchSoundCloudMetadata(query, { ...options, executable: this.executable });
     }
 
+    /** Report installed version and supported SoundCloud extractors. */
     async diagnose(signal?: AbortSignal) {
         const version = await run(this.executable, [...isolated, '--version'], 10000, signal);
         const names = await run(this.executable, [...isolated, '--list-extractors'], 15000, signal);
@@ -223,6 +225,7 @@ export class YtDlp {
             .filter(name => available.has(name)) };
     }
 
+    /** Explicitly invoke the executable's built-in updater. */
     async update(signal?: AbortSignal) {
         await run(this.executable, ['--ignore-config', '--no-plugin-dirs', '--update'], 120000, signal);
         return this.diagnose(signal);
@@ -236,6 +239,7 @@ export class YtDlp {
             '--no-playlist', '--use-extractors', '^soundcloud$'];
     }
 
+    /** Classify formats for a public permalink without returning media URLs. */
     async inspect(url: string, signal?: AbortSignal, publicOnly = false) {
         const output = await run(this.executable, [...this.args(url, publicOnly), '--simulate', '--dump-single-json', '--', url], 30000, signal);
         let data: Record<string, unknown>;
@@ -257,6 +261,7 @@ export class YtDlp {
             duration: Number(data.duration) || undefined, formats };
     }
 
+    /** Select and verify a full public stream in a single process. */
     async openSoundCloudStream(url: string, id: string, milliseconds: number, signal: AbortSignal,
         report: (message: string) => void = () => {}) {
         if (!Number.isSafeInteger(milliseconds) || milliseconds <= 0) throw new RangeError('Invalid track duration.');
@@ -266,6 +271,7 @@ export class YtDlp {
         return this.transfer(url, id, format, signal, { milliseconds, report });
     }
 
+    /** Open an enabled native download after verifying the recording ID. */
     async openDownload(url: string, id: string, signal: AbortSignal,
         report: (message: string) => void = () => {}) {
         const info = await this.inspect(url, signal);

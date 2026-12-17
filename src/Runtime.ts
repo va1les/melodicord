@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { inspect } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export interface ErrorContext {
@@ -10,6 +11,7 @@ export interface ErrorContext {
     hint?: string;
 }
 
+/** Mask credentials and links in diagnostic text. */
 export function redact(message: string) {
     return message.replace(/https?:\/\/\S+/gi, '[URL]')
         .replace(/(?:authorization|cookie|bearer|password|token|secret|api[_-]?key)\b[\s"'=:]+[^\n,;]+/gi, '[redacted]')
@@ -32,6 +34,9 @@ export class MelodicordError extends Error {
         this.received = typeof context.received === 'string' ? redact(context.received) : context.received;
         this.hint = context.hint;
     }
+
+    /** Keep raw upstream causes out of ordinary console output. */
+    [inspect.custom]() { return this.stack ?? this.message; }
 }
 
 export class ValidationError extends MelodicordError {}
@@ -42,6 +47,7 @@ export class AudioProcessingError extends MelodicordError {}
 export class DependencyError extends MelodicordError {}
 export class MetadataError extends MelodicordError {}
 
+/** Map a native failure to an SDK error while preserving its private cause. */
 export function failure(operation: string, cause: unknown, provider?: string) {
     if (cause instanceof MelodicordError) return cause;
     const err = cause as NodeJS.ErrnoException;
@@ -67,6 +73,7 @@ export function failure(operation: string, cause: unknown, provider?: string) {
     return new MelodicordError('OPERATION_FAILED', operation, message, context);
 }
 
+/** Require an integer within inclusive bounds. */
 export function integer(value: number, parameter: string, min = 1, max = 2147483647) {
     if (!Number.isSafeInteger(value) || value < min || value > max) {
         throw new ValidationError('INVALID_PARAMETER', 'validate', 'Invalid ' + parameter + '.', {

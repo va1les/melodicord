@@ -38,7 +38,7 @@ export const audioPattern = /\.(aac|aiff?|flac|m4a|mp3|ogg|opus|wav|webm|wma|ala
 /** File operations scoped to a trusted directory. No recursive deletion. */
 export class Files {
     readonly directory: string;
-    private owned = new Map<string, { ino: bigint; dev: bigint; birth: bigint; expires: number }>();
+    private owned = new Map<string, { ino: bigint; dev: bigint; birth: bigint; expires: number; lease: symbol }>();
 
     constructor(directory = './music', private deleted?: (path: string) => void) {
         this.directory = resolve(directory);
@@ -168,16 +168,16 @@ export class Files {
         return this.move(input, resolve(dirname(await this.path(input)), safeName(name)), conflict);
     }
     /** Mark a newly created file for cleanup. Never register untrusted paths. */
-    async retain(input: string, expires = Infinity) {
+    async retain(input: string, expires = Infinity, lease = Symbol()) {
         const path = await this.path(input);
         const { ino, dev, birthtimeNs } = await lstat(path, { bigint: true });
-        this.owned.set(path, { ino, dev, birth: birthtimeNs, expires });
+        this.owned.set(path, { ino, dev, birth: birthtimeNs, expires, lease });
     }
     /** Remove expired owned files, optionally including all temporary files. */
-    async cleanup(all = false, paths?: string[]) {
+    async cleanup(all = false, lease?: symbol) {
         let count = 0;
         for (const [path, record] of this.owned) {
-            if (paths && !paths.includes(path)) continue;
+            if (lease && record.lease !== lease) continue;
             if (!all && record.expires > Date.now()) continue;
             if (await this.exists(path)) {
                 const stat = await lstat(path, { bigint: true });

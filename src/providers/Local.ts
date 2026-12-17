@@ -38,6 +38,7 @@ export class Local implements MetadataProvider, AudioProvider {
         const terms = query.toLowerCase().split(/\s+-\s+/);
         for (const path of await new Files(this.directory).scan()) {
             signal?.throwIfAborted();
+            if (/\((?:preview|\u043f\u0440\u0435\u0432\u044c\u044e)\)(?: \(\d+\))?$/i.test(parse(path).name)) continue;
             const tags = await this.metadata.read(path);
             const text = [tags.title, tags.album, tags.artist, tags.isrc, parse(path).name].join(' ').toLowerCase();
             if (!terms.every(term => text.includes(term))) continue;

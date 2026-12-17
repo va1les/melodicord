@@ -4,6 +4,7 @@ import { integer } from './Runtime';
 
 export interface StorageOptions {
     directory?: string;
+    adapter?: Files;
     strategy?: 'permanent' | 'temporary' | 'ttl' | 'none';
     ttl?: number;
 }
@@ -16,7 +17,7 @@ export class Storage {
 
     constructor(readonly options: StorageOptions = {}, private deleted?: (path: string) => void,
         private warning?: (error: unknown) => void) {
-        this.files = new Files(options.directory ?? './music', deleted);
+        this.files = options.adapter ?? new Files(options.directory ?? './music', deleted);
         this.locations.set(this.files.directory, this.files);
         integer(options.ttl ?? 3600000, 'ttl');
     }
@@ -31,11 +32,15 @@ export class Storage {
         const ttl = this.options.ttl ?? 3600000;
         const expires = strategy === 'ttl' ? Date.now() + ttl : Infinity;
         this.locations.set(root, files);
-        for (const path of paths) await files.retain(path, expires);
+        const lease = Symbol();
+        for (const path of paths) await files.retain(path, expires, lease);
         let timer: NodeJS.Timeout | undefined;
+        let released = false;
         const release = async () => {
+            if (released) return;
+            released = true;
             if (timer) { clearTimeout(timer); this.timers.delete(timer); }
-            await files.cleanup(true, paths);
+            await files.cleanup(true, lease);
         };
         if (strategy === 'ttl') {
             timer = setTimeout(() => release().catch(error => this.warning?.(error)), ttl).unref();

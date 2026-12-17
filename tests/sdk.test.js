@@ -92,6 +92,10 @@ test('external import, local metadata, playlist interchange, TTL and temporary d
     const client = new Melodicord({ localDir: output, storage: { directory: output, strategy: 'ttl', ttl: 150 } });
     await client.initialize();
     await client.tracks.import(path);
+    await client.tracks.duplicate('original.mp3', 'original (preview).mp3');
+    const matches = await client.search('local: original');
+    assert.deepEqual(matches.map(track => track.id), ['original.mp3']);
+    await client.tracks.delete('original (preview).mp3');
     await client.tracks.update('original.mp3', { artist: 'Band', title: 'A, "song"', isrc: 'GBABC1234567' });
     const [track] = await client.search('isrc:GBABC1234567', { source: 'local' });
     assert.equal(track.title, 'A, "song"');

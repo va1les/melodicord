@@ -104,7 +104,7 @@ export class Audio {
 
     /** Inspect audio stream and container information. */
     async probe(path: string, signal?: AbortSignal) {
-        try { return await tools.run(this.paths, () => probeAudio(resolve(path), signal)); }
+        try { return await this.queue.add(abort => tools.run(this.paths, () => probeAudio(resolve(path), abort)), { signal }).result; }
         catch (error) { throw failure('audio.probe', error); }
     }
 

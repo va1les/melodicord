@@ -106,10 +106,11 @@ export class Downloader {
     readonly downloadDir: string;
     private downloads = new Map<string, Download>();
 
-    constructor(directory = join(tmpdir(), 'melodicord')) {
+    constructor(directory = join(tmpdir(), 'melodicord'), private warning?: (error: unknown) => void) {
         this.downloadDir = resolve(directory);
     }
 
+    /** Publish a complete MP3 clip under a distinct name. */
     async exportPreview(clip: AudioPreview, track: Track, output: string, signal: AbortSignal): Promise<AudioPreview> {
         signal.throwIfAborted();
         const directory = resolve(output);
@@ -125,10 +126,12 @@ export class Downloader {
         }
     }
 
+    /** Export verified audio as MP3. */
     exportMP3(file: AudioFile, track: Track, metadata: Metadata, options: DownloadOptions, signal: AbortSignal) {
         return this.exportAudio(file, track, metadata, { ...options, format: 'mp3' }, signal);
     }
 
+    /** Validate and atomically publish a recording after optional encoding and tagging. */
     async exportAudio(file: AudioFile, track: Track, metadata: Metadata, options: DownloadOptions,
         signal: AbortSignal, checked?: Probe) {
         const { maxBytes = 100 * 1024 * 1024, bitrate = 192, format = 'mp3' } = options;
@@ -196,6 +199,7 @@ export class Downloader {
         }
     }
 
+    /** Acquire a reference-counted local resource, respecting size and cancellation limits. */
     async downloadTrack(audio: AudioSource, signal?: AbortSignal, maxBytes = 100 * 1024 * 1024, purpose = 'playback',
         onTransfer?: DownloadOptions['onTransfer'], onPreview?: DownloadOptions['onPreview']): Promise<AudioFile> {
         if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError('Invalid size limit.');
@@ -215,7 +219,7 @@ export class Downloader {
         if (!download) {
             const controller = new AbortController();
             const notify = purpose === 'export' && onPreview ? (preview: AudioPreview) => {
-                reader = Promise.resolve(onPreview(preview)).catch(() => {}).finally(() => { reader = undefined; });
+                reader = Promise.resolve(onPreview(preview)).catch(error => this.warning?.(error)).finally(() => { reader = undefined; });
             } : undefined;
             download = { controller, ready: this.save(audio, controller.signal, maxBytes, onTransfer, notify), users: 0 };
             this.downloads.set(key, download);
@@ -236,7 +240,7 @@ export class Downloader {
             await rm(filename, { force: true });
             if (onPreview && purpose === 'export') {
                 const clean = () => rm(filename + '.preview.mp3', { force: true });
-                if (reader && !signal?.aborted) void reader.then(clean).catch(() => {});
+                if (reader && !signal?.aborted) void reader.then(clean).catch(error => this.warning?.(error));
                 else await clean();
             }
         };
@@ -280,7 +284,7 @@ export class Downloader {
             const preview = onPreview && encodePreview(limit, filename + '.preview.mp3', AbortSignal.any([signal, stop.signal]))
                 .then(clip => {
                     if (!signal.aborted && !stop.signal.aborted) return onPreview(clip);
-                }).catch(() => {});
+                }).catch(error => this.warning?.(error));
             try {
                 await pipeline(stream, limit, createWriteStream(temporary, { flags: 'wx', mode: 0o600 }), { signal });
             } catch (error) {

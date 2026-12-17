@@ -1,4 +1,5 @@
 import { rm } from 'node:fs/promises';
+import { redact } from './Runtime';
 import type { AudioPreview, DownloadAttempt, DownloadOptions } from './Downloader';
 import { validateAudio } from './audio/FFmpeg';
 import type { Melodicord, MelodicordOptions } from './Melodicord';
@@ -7,9 +8,11 @@ import { Matcher } from './Matcher';
 import { AudioUnavailableError, type AudioLoader, type AudioProvider, type MetadataProvider, type SearchOptions } from './providers/types';
 
 export class DownloadError extends AggregateError {
+    readonly code = 'DOWNLOAD_FAILED';
+    readonly operation = 'download';
     constructor(errors: unknown[], readonly attempts: DownloadAttempt[]) {
         super(errors, 'No full recording available. ' + attempts.filter(a => a.status === 'failed')
-            .map(a => a.provider + '/' + a.loader + ' — ' + a.message).join(' | '));
+            .map(a => a.provider + '/' + a.loader + ' — ' + a.message).join(' | '), { cause: errors.at(-1) });
         this.name = 'DownloadError';
     }
 }
@@ -17,8 +20,7 @@ export class DownloadError extends AggregateError {
 function describe(error: unknown) {
     if (!(error instanceof Error)) return 'Provider failed.';
     const code = (error.cause as NodeJS.ErrnoException)?.code ?? (error as NodeJS.ErrnoException).code;
-    return [error.message, code].filter(Boolean).join(' ').replace(/https?:\/\/\S+/gi, '[URL]')
-        .replace(/[\p{Cc}\p{Cf}]/gu, ' ').slice(0, 250);
+    return redact([error.message, code].filter(Boolean).join(' ')).slice(0, 250);
 }
 
 export interface DownloadOffer {
@@ -123,7 +125,8 @@ export class DownloadDiscovery {
                     const notify = options.preview && 'open' in audio ? async (clip: AudioPreview) => {
                         publication = (options.preview === 'temporary' ? Promise.resolve(clip)
                             : this.host.downloader.exportPreview(clip, track, options.output, transfer))
-                            .then(saved => { preview = saved; });
+                            .then(saved => { preview = saved; })
+                            .catch(error => report('preview', 'failed', describe(error)));
                         await publication;
                         if (!preview || transfer.aborted) return;
                         this.host.emit('previewReady', track, { ...preview });
@@ -132,7 +135,7 @@ export class DownloadDiscovery {
                     const file = await this.host.downloader.downloadTrack(audio, transfer, options.maxBytes, 'export',
                         options.onTransfer, notify);
                     try {
-                        if (publication) await publication.catch(error => report('preview', 'failed', describe(error)));
+                        if (publication) await publication;
                         else if (notify) report('preview', 'failed', 'Cannot decode a preview from this stream.');
                         const info = await validateAudio(file.filename, track.milliseconds ?? candidate.milliseconds, signal);
                         const source = { source: audio.source, id: audio.id, license: audio.license, url: audio.url };
@@ -143,7 +146,7 @@ export class DownloadDiscovery {
                         throw error;
                     }
                 } catch (error) {
-                    await publication?.catch(() => {});
+                    await publication;
                     if (preview && options.preview === true) await rm(preview.path, { force: true });
                     failed(loader.name, error);
                 }
@@ -231,8 +234,10 @@ export class DownloadDiscovery {
     }
     async downloadOffer(offer: DownloadOffer, options: DownloadOptions) {
         const binding = this.#bindings.get(offer);
-        if (!binding) throw new AudioUnavailableError('Invalid download offer. Search again to select an audio file.');
-        const scoped = this.makeEngine({ downloadDir: this.options.downloadDir, coverHosts: this.options.coverHosts,
+        if (!binding || !this.host.audioProviders.includes(binding.provider)) {
+            throw new AudioUnavailableError('Invalid download offer. Search again to select an audio file.');
+        }
+        const scoped = this.makeEngine({ downloadDir: this.options.downloadDir, coverHosts: this.options.coverHosts, tools: this.options.tools,
             audioProviders: [{ name: binding.source, resolve: async (track, signal) => {
                 const source = await binding.provider.resolve(track,signal,'export');
                 if (!source || source.source !== binding.source || source.id !== binding.id ||
@@ -243,6 +248,7 @@ export class DownloadDiscovery {
             } }] });
         scoped.on('audioReady', (track, path) => this.host.emit('audioReady', track, path));
         scoped.on('previewReady', (track, clip) => this.host.emit('previewReady', track, clip));
-        return scoped.download(new Track(binding.track), options);
+        try { return await scoped.download(new Track(binding.track), options); }
+        finally { await scoped.dispose(); }
     }
 }

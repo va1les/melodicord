@@ -46,6 +46,7 @@ export async function encodeAudio(filename: string, output: string, format: keyo
     });
 }
 
+/** Probe and decode the entire stream, checking the expected duration in milliseconds. */
 export async function validateAudio(filename: string, expected: number | undefined, signal: AbortSignal) {
     const info = await probeAudio(filename, signal);
     // Container duration can survive a truncated download. Count the decoded timeline as well.
@@ -67,6 +68,7 @@ export async function validateAudio(filename: string, expected: number | undefin
     return { ...info, milliseconds };
 }
 
+/** Inspect the first audio stream without decoding the entire file. */
 export async function probeAudio(filename: string, signal?: AbortSignal) {
     const probe = spawn(binary('ffprobe'), [
         ...input(), '-select_streams', 'a:0', '-show_entries', 'stream=index,codec_name,bit_rate,sample_rate,channels:format=duration,format_name',

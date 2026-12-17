@@ -41,7 +41,7 @@ function check(object: unknown, keys: string, scope: string) {
 export function configure(options: MelodicordOptions) {
     check(options, 'soundCloud coverHosts localDir downloadDir metadataProviders audioProviders providers storage downloads audio tools cache logger signal', 'client');
     check(options.downloads, 'directory concurrency timeout retries maxBytes format bitrate onConflict', 'downloads');
-    check(options.storage, 'directory strategy ttl', 'storage');
+    check(options.storage, 'directory strategy ttl adapter', 'storage');
     check(options.logger, 'level json write', 'logger');
     check(options.tools, 'ffmpeg ffprobe ytDlp', 'tools');
     check(options.cache, 'enabled ttl maxEntries maxBytes disabled adapter', 'cache');
@@ -59,6 +59,12 @@ export function configure(options: MelodicordOptions) {
     }
     integer(downloads.timeout, 'timeout');
     integer(downloads.retries, 'retries', 0, 10);
+    if (downloads.maxBytes !== undefined) integer(downloads.maxBytes, 'maxBytes');
+    if (downloads.bitrate !== undefined) integer(downloads.bitrate, 'bitrate', 8, 512);
+    if (options.soundCloud && options.soundCloud.timeout !== undefined) integer(options.soundCloud.timeout, 'timeout');
+    if (downloads.onConflict && !['overwrite', 'unique', 'error'].includes(downloads.onConflict)) {
+        throw new ConfigurationError('INVALID_CONFIG', 'configure', 'Invalid conflict policy.');
+    }
     if (!formats.includes(downloads.format) || !['temporary', 'permanent', 'none', 'ttl'].includes(storage.strategy)) {
         throw new ConfigurationError('INVALID_CONFIG', 'configure', 'Unsupported download format or storage strategy.');
     }

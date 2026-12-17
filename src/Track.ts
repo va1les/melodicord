@@ -128,10 +128,12 @@ export class Track implements TrackOptions {
         return Math.min(this.milliseconds ?? Infinity, this.position());
     }
 
+    /** Bind playback progress to a caller-supplied clock in milliseconds. */
     setPosition(offset: number, elapsed = () => 0) {
         this.position = () => offset + elapsed();
     }
 
+    /** Format the current playback position. */
     getCurrentDuration() {
         return formatTime(this.positionMs);
     }

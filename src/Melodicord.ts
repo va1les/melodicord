@@ -17,7 +17,7 @@ import { Audio } from './Audio';
 import { Artwork } from './Artwork';
 import { Cache, type CacheKind } from './Cache';
 import { Storage } from './Storage';
-import { Files } from './Files';
+import { Files, safeName } from './Files';
 import { Tracks } from './Tracks';
 import { Playlists } from './Playlists';
 import { configure, type MelodicordOptions } from './Config';
@@ -84,7 +84,7 @@ export class Melodicord extends EventEmitter<MusicEvents> {
         this.storage = new Storage(this.config.storage, path => this.emit('file:deleted', path),
             error => this.logger.log('warn', failure('storage.cleanup', error).message));
         this.files = this.storage.files;
-        this.downloader = new Downloader(options.downloadDir);
+        this.downloader = new Downloader(options.downloadDir, error => this.logger.log('warn', failure('download', error).message));
         this.metadata = new Metadata(options.coverHosts, this.config.tools, this.cache);
         this.diagnostics = new Diagnostics(this.config.tools);
         this.audio = new Audio(this.config.tools, new TaskQueue(this.config.audio.concurrency), (source, percent, path) => {
@@ -195,7 +195,8 @@ export class Melodicord extends EventEmitter<MusicEvents> {
 
     /** Resolve only the chosen offer. */
     downloadOffer(offer: DownloadOffer, options: DownloadOptions) {
-        return this.discovery.downloadOffer(offer, options);
+        return this.queue.add(signal => this.discovery.downloadOffer(offer, { ...options, signal }),
+            { signal: this.signal(options.signal) }).result;
     }
 
     /** Rank alternative sources by recording identity. */
@@ -292,6 +293,10 @@ export class Melodicord extends EventEmitter<MusicEvents> {
     async download(input: Track | string, options: Partial<DownloadOptions> = {}): Promise<SavedFile> {
         const { directory, concurrency, ...defaults } = this.config.downloads;
         const settings: DownloadOptions = { ...defaults, output: directory ?? this.storage.directory, ...options };
+        if (settings.filename !== undefined) safeName(settings.filename);
+        if (settings.preview !== undefined && typeof settings.preview !== 'boolean' && settings.preview !== 'temporary') {
+            throw new ValidationError('INVALID_PREVIEW', 'download', 'Expected true, false or temporary.');
+        }
         const signal = this.signal(settings.signal);
         signal.throwIfAborted();
         const key = createHash('sha256').update(JSON.stringify([
@@ -353,7 +358,7 @@ export class Melodicord extends EventEmitter<MusicEvents> {
 
     private async save(track: Track, options: DownloadOptions) {
         const { timeout = 120000, bitrate = 192, format = 'mp3' } = options;
-        if (!formats.includes(format)) throw new Error('Unsupported audio format.');
+        if (!formats.includes(format)) throw new ValidationError('INVALID_FORMAT', 'download', 'Unsupported audio format.');
         if (!options.output) throw new Error('An output directory is required.');
         if (options.onConflict !== undefined && !['error', 'unique', 'overwrite'].includes(options.onConflict)) {
             throw new RangeError('Invalid file conflict policy.');

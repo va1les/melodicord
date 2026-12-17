@@ -42,6 +42,66 @@
         ".": {
             "types": "./dist/index.d.ts",
             "default": "./dist/index.js"
+        },
+        "./audio": {
+            "types": "./dist/Audio.d.ts",
+            "default": "./dist/Audio.js"
+        },
+        "./metadata": {
+            "types": "./dist/Metadata.d.ts",
+            "default": "./dist/Metadata.js"
+        },
+        "./artwork": {
+            "types": "./dist/Artwork.d.ts",
+            "default": "./dist/Artwork.js"
+        },
+        "./tracks": {
+            "types": "./dist/Tracks.d.ts",
+            "default": "./dist/Tracks.js"
+        },
+        "./playlists": {
+            "types": "./dist/Playlists.d.ts",
+            "default": "./dist/Playlists.js"
+        },
+        "./files": {
+            "types": "./dist/Files.d.ts",
+            "default": "./dist/Files.js"
+        },
+        "./storage": {
+            "types": "./dist/Storage.d.ts",
+            "default": "./dist/Storage.js"
+        },
+        "./cache": {
+            "types": "./dist/Cache.d.ts",
+            "default": "./dist/Cache.js"
+        },
+        "./runtime": {
+            "types": "./dist/Runtime.d.ts",
+            "default": "./dist/Runtime.js"
+        },
+        "./track": {
+            "types": "./dist/Track.d.ts",
+            "default": "./dist/Track.js"
+        },
+        "./downloader": {
+            "types": "./dist/Downloader.d.ts",
+            "default": "./dist/Downloader.js"
+        },
+        "./providers": {
+            "types": "./dist/providers/Registry.d.ts",
+            "default": "./dist/providers/Registry.js"
+        },
+        "./soundcloud": {
+            "types": "./dist/providers/SoundCloud.d.ts",
+            "default": "./dist/providers/SoundCloud.js"
+        },
+        "./local": {
+            "types": "./dist/providers/Local.d.ts",
+            "default": "./dist/providers/Local.js"
+        },
+        "./diagnostics": {
+            "types": "./dist/audio/Tools.d.ts",
+            "default": "./dist/audio/Tools.js"
         }
     },
     "files": [

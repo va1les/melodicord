@@ -1,4 +1,5 @@
 import type { Readable } from 'node:stream';
+import { MelodicordError } from '../Runtime';
 import type { Track, TrackOptions } from '../Track';
 
 export interface SearchOptions {
@@ -45,8 +46,8 @@ export interface AudioStream extends AudioInfo {
 export type AudioSource = AudioStream | (AudioInfo & { filename: string });
 export type AudioPurpose = 'playback' | 'cache' | 'export';
 
-export class AudioUnavailableError extends Error {
-    name = 'AudioUnavailableError';
+export class AudioUnavailableError extends MelodicordError {
+    constructor(message: string) { super('AUDIO_UNAVAILABLE', 'resolveAudio', message); }
 }
 
 export interface AudioLoader {

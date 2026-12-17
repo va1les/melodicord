@@ -114,10 +114,13 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
                 const { done, value } = await reader.read();
                 if (done) break;
                 size += value.byteLength;
-                if (size > 4 * 1024 * 1024) throw new Error('SoundCloud metadata response too large.');
+                if (size > 4 * 1024 * 1024) {
+                    await reader.cancel();
+                    throw new Error('SoundCloud metadata response too large.');
+                }
                 chunks.push(Buffer.from(value));
             }
-        } finally { await reader.cancel().catch(() => undefined); }
+        } finally { reader.releaseLock(); }
         return Buffer.concat(chunks).toString('utf8');
     }
 

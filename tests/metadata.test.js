@@ -36,4 +36,16 @@ test('partial fields, JSON transfer and artwork conversion preserve audio metada
     assert.equal((await tags.read(b)).bpm, 112);
     await tags.update(b, { title: 'Only' }, true);
     assert.equal((await tags.read(b)).bpm, undefined);
+    await assert.rejects(art.get('https://127.0.0.1/picture.jpg'), /Unapproved/);
+    await assert.rejects(art.get('http://i1.sndcdn.com/image.jpg'), /Unapproved/);
+    await assert.rejects(art.get(Buffer.alloc(5242881)), /5 MiB/);
+    for (const ext of ['flac', 'm4a', 'ogg']) {
+        const path = join(dir, 'roundtrip.' + ext);
+        execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=1', path]);
+        await tags.write(path, { title: 'Свет', artist: 'New', album: 'Sky', cover: image });
+        await tags.write(path, { title: 'Été' });
+        const actual = await tags.read(path);
+        assert.deepEqual([actual.title, actual.artist, actual.album], ['Été', 'New', 'Sky']);
+        assert.ok(image.equals(actual.cover));
+    }
 });

@@ -71,7 +71,9 @@ function describe(error) {
     if (error instanceof AudioUnavailableError) return 'No suitable audio. ' + safe(error.message);
     if (error instanceof SyntaxError) return 'Invalid response.';
     if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return 'DNS lookup failed.';
-    if (error?.name === 'TimeoutError' || /TIMEOUT|ETIMEDOUT/.test(code)) return 'Request timed out.';
+    if (error?.name === 'TimeoutError' || /TIMEOUT|ETIMEDOUT/.test(code) || error?.code === 'TIMEOUT') {
+        return 'SoundCloud request timed out. Check network connectivity and proxy settings.';
+    }
     if (/CERT|TLS|SSL/.test(code)) return 'TLS verification failed.';
     if (error?.message === 'fetch failed' || /^E(?:CONN|NET|HOST)/.test(code)) return 'Network error. Check connectivity.';
     if (code === 'ENOENT') return error.syscall?.startsWith('spawn')
@@ -160,4 +162,5 @@ try {
     }
 } finally {
     consoleInput.close();
+    await music.dispose();
 }

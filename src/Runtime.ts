@@ -15,7 +15,7 @@ export interface ErrorContext {
 /** Mask credentials and links in diagnostic text. */
 export function redact(message: string) {
     return message.replace(/https?:\/\/\S+/gi, '[URL]')
-        .replace(/(?:authorization|cookie|bearer|password|token|secret|api[_-]?key)\b[\s"'=:]+[^\n,;]+/gi, '[redacted]')
+        .replace(/(?:authorization|cookie|bearer|password|token|secret|api[_-]?key|client[_-]?id)\b[\s"'=:]+[^\n,;]+/gi, '[redacted]')
         .replace(/[\p{Cc}\p{Cf}]/gu, ' ').slice(0, 500);
 }
 

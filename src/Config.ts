@@ -46,7 +46,10 @@ export function configure(options: MelodicordOptions) {
     check(options.tools, 'ffmpeg ffprobe ytDlp', 'tools');
     check(options.cache, 'enabled ttl maxEntries maxBytes disabled adapter', 'cache');
     check(options.audio, 'concurrency', 'audio');
-    if (options.soundCloud !== false) check(options.soundCloud, 'executable soundCloudCookies fetch timeout concurrency', 'soundCloud');
+    if (options.soundCloud !== false) check(options.soundCloud, 'executable soundCloudCookies fetch timeout concurrency api', 'soundCloud');
+    if (options.soundCloud && options.soundCloud.api !== undefined && typeof options.soundCloud.api !== 'boolean') {
+        throw new ConfigurationError('INVALID_CONFIG', 'configure', 'Expected a boolean for soundCloud.api.');
+    }
     for (const [name, settings] of Object.entries(options.providers ?? {})) {
         check(settings, 'enabled priority retries interval timeout', name);
     }

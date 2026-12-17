@@ -201,7 +201,7 @@ test('SoundCloud errors use the final diagnostic and preserve retry policy throu
     const track = new Track({ from: 'soundcloud', id: '2263594325', title: '67', url,
         playbackAvailable: true, downloadAccess: 'public-stream', milliseconds: 83296 });
     const data = { id: 2263594325, public: true, streamable: true, permalink_url: url };
-    const music = new Melodicord({ downloadDir: dir, soundCloud: { fetch: async () =>
+    const music = new Melodicord({ downloadDir: dir, soundCloud: { api: false, fetch: async () =>
         new Response('<script>window.__sc_hydration=' + JSON.stringify([{ hydratable: 'sound', data }]) + ';</script>') } });
     t.after(async () => { await music.dispose(); await rm(dir, { recursive: true, force: true }); });
     const fatal = 'ERROR: [soundcloud] 2263594325: This video is DRM protected';

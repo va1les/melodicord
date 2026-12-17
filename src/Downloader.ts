@@ -9,7 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import type { AudioSource, AudioStream } from './providers/types';
 import type { Track } from './Track';
-import type { Metadata, MetadataOptions } from './Metadata';
+import { Metadata, type MetadataOptions } from './Metadata';
 import { encodeAudio, encodePreview, formats, originalFormat, validateAudio, type AudioFormatName, type Probe } from './audio/FFmpeg';
 
 export interface AudioPreview {
@@ -144,9 +144,7 @@ export class Downloader {
         const temporary = join(output, '.' + randomUUID() + extension);
         const base = join(output, options.filename ? safeName(options.filename) : outputName(track));
         const tags: MetadataOptions = options.metadata === false ? {} : {
-            title: track.title, artist: track.artists.length ? track.artists.map(artist => artist.name) : undefined,
-            album: track.album, albumArtist: track.albumArtist, releaseDate: track.releaseDate,
-            trackNumber: track.trackNumber, discNumber: track.discNumber, genre: track.genres, isrc: track.isrc,
+            ...Metadata.fromTrack(track),
             comment: track.audio?.url && track.audio.license
                 ? track.audio.license + ' | ' + track.audio.url : undefined
         };

@@ -87,9 +87,36 @@ function trackLabel(track) {
         track.album || '—', track.duration || '—'].map(safe).join(' | ');
 }
 
+async function findTracks(input, signal) {
+    const prefix = /^(album|playlist|artist):\s*/i.exec(input);
+    const type = prefix?.[1].toLowerCase();
+    const query = input.slice(prefix?.[0].length ?? 0);
+    const options = { signal, limit: 8 };
+    if (!type) return music.search(query, options);
+    if (type === 'artist') {
+        const artists = await music.searchArtists(query, options);
+        artists.forEach((artist, i) => console.log(i + 1, safe(artist.name), '|', artist.trackCount ?? '—', 'tracks |', safe(artist.url)));
+        if (!artists.length) return [];
+        const artist = artists[Number(await ask('Artist number (0 for new search) > ')) - 1];
+        if (!artist) return [];
+        return music.artistTracks(artist.url, options);
+    }
+    const sets = type === 'album' ? await music.searchAlbums(query, options) : await music.searchPlaylists(query, options);
+    sets.forEach((set, i) => console.log(i + 1, safe(set.title), '|', safe(set.author.name),
+        '|', safe(set.releaseType || set.type), '|', set.releaseDate ?? '—', '|', set.trackCount, 'tracks |', safe(set.url)));
+    if (!sets.length) return [];
+    const set = sets[Number(await ask('Collection number (0 for new search) > ')) - 1];
+    if (!set) return [];
+    const page = set.trackCount > 20 ? Number(await ask('Page (1–' + Math.ceil(set.trackCount / 20) + ') > ')) : 1;
+    if (!Number.isInteger(page) || page < 1 || page > Math.ceil(set.trackCount / 20)) return [];
+    console.log('Loading', safe(set.title), '…');
+    return music.collection(set.from, set.url, set.type, { signal, offset: (page - 1) * 20, limit: 20 });
+}
+
 console.log('SoundCloud • format', safe(format), '• preview', preview ? 'enabled' : 'disabled');
 console.log('Enter a title, artist or SoundCloud track URL. Leave empty to exit.');
 console.log('Try newlightchild - roman. Add --preview to save a separate clip.');
+console.log('Browse with album: NEWLIGHTCHILD, playlist: NEWLIGHTCHILD or artist: smazzi.');
 
 let active;
 consoleInput.on('SIGINT', () => {
@@ -103,8 +130,9 @@ try {
         try {
             active = new AbortController();
             const start = performance.now();
-            const tracks = await music.search(input, { limit: 8, signal: active.signal });
-            console.log('Found', tracks.length, 'in', Math.round(performance.now() - start), 'ms');
+            const tracks = await findTracks(input, active.signal);
+            if (/^(album|playlist|artist):/i.test(input)) console.log('Tracks', tracks.length);
+            else console.log('Found', tracks.length, 'in', Math.round(performance.now() - start), 'ms');
             if (!tracks.length) continue;
             tracks.forEach((track, i) => {
                 const state = track.downloadAllowed ? 'publisher file' : track.downloadAccess === 'platform-button'

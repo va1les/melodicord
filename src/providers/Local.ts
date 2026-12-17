@@ -56,6 +56,8 @@ export class Local implements MetadataProvider, AudioProvider {
             id: query, title: tags?.title || parse(filename).name, from: 'local', milliseconds,
             artists: tags?.artists?.map(name => ({ name })), album: tags?.album, albumArtist: tags?.albumArtist,
             trackNumber: tags?.trackNumber, discNumber: tags?.discNumber, genres: tags?.genres,
+            trackTotal: tags?.trackTotal, discTotal: tags?.discTotal, composers: tags?.composer,
+            label: tags?.publisher, copyright: tags?.copyright, bpm: tags?.bpm,
             releaseDate: tags?.releaseDate ?? tags?.year?.toString(), isrc: tags?.isrc,
             playbackAvailable: true, audio: { source: 'local', id: query }
         });

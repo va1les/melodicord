@@ -96,7 +96,8 @@ export class Playlists {
     /** Export JSON, UTF-8 extended M3U or a CSV with title, artist and location. */
     export(id: string, format: PlaylistFormat = 'json') {
         const entry = this.item(id);
-        if (format === 'json') return JSON.stringify(entry);
+        if (format === 'json') return JSON.stringify({ ...entry,
+            tracks: entry.tracks.map(track => ({ ...track.toJSON(), id: track.id })) });
         const csv = format === 'csv';
         const rows = [csv ? 'title,artist,location' : '#EXTM3U'];
         for (const track of entry.tracks) {

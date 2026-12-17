@@ -20,8 +20,8 @@ export class Artwork {
 
     /** Validate and load an image, up to 5 MiB. */
     get(input: ImageSource, signal?: AbortSignal) { return this.metadata.cover(input, signal); }
-    /** Retrieve only the artwork associated with this catalog recording. */
-    async search(track: Track, signal?: AbortSignal) {
+    /** Retrieve the artwork associated with a recording or collection. */
+    async search(track: Pick<Track, 'thumbnail' | 'from'>, signal?: AbortSignal) {
         if (!track.thumbnail?.startsWith('https://')) return;
         return this.get(artwork(track.from, track.thumbnail), signal);
     }

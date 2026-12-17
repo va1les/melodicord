@@ -2,7 +2,8 @@ import { Readable } from 'node:stream';
 import { Cache } from '../Cache';
 import { setTimeout as delay } from 'node:timers/promises';
 import { openMedia } from '../audio/HTTP';
-import { Track, type TrackOptions } from '../Track';
+import { Track, type CatalogArtist, type CatalogCollection, type TrackAuthor, type TrackOptions } from '../Track';
+import { ProviderError, ValidationError } from '../Runtime';
 import { AudioUnavailableError, type AudioLoader, type AudioProvider, type AudioPurpose, type MetadataProvider, type SearchOptions } from './types';
 import { searchSoundCloudMetadata, YtDlp, type YtDlpOptions } from './YtDlpSearch';
 
@@ -12,6 +13,10 @@ export interface SoundCloudOptions extends YtDlpOptions {
 }
 
 type Row = Record<string, unknown>;
+interface SoundCloudSet {
+    summary: CatalogCollection;
+    tracks: { id?: string; track?: TrackOptions }[];
+}
 const audioHosts = ['www.dropbox.com', 'dropbox.com', 'dl.dropboxusercontent.com', 'incompetech.com'];
 const types = new Set(['mp3', 'wav', 'flac', 'ogg', 'opus', 'm4a', 'aac']);
 const openLicenses = new Set(['cc0', 'cc-by', 'cc-by-sa', 'cc-by-nc', 'cc-by-nc-sa']);
@@ -19,14 +24,20 @@ const tidy = (x: unknown, max = 240) => typeof x === 'string'
     ? x.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0, max) : '';
 const obj = (x: unknown): Row => x && typeof x === 'object' && !Array.isArray(x) ? x as Row : {};
 
-function permalink(value: unknown): string | undefined {
+const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+const identifier = (value: unknown) => (typeof value === 'number' || typeof value === 'string') &&
+    /^[1-9]\d{0,14}$/.test(String(value)) ? String(value) : undefined;
+const date = (value: unknown) => /^\d{4}-\d{2}-\d{2}/.exec(tidy(value, 40))?.[0];
+const paths = { track: /^\/[\w-]+\/[\w-]+\/?$/, profile: /^\/[\w-]+\/?$/, set: /^\/[\w-]+\/sets\/[\w-]+\/?$/ };
+
+function permalink(value: unknown, type: keyof typeof paths = 'track'): string | undefined {
     if (typeof value !== 'string' || value.length > 500) return;
     try {
         const url = new URL(value);
         if (url.protocol !== 'https:' || !['soundcloud.com','www.soundcloud.com','m.soundcloud.com'].includes(url.hostname)
             || url.username || url.password || url.port || url.searchParams.has('secret_token')
-            || !/^\/[\w-]+\/[\w-]+\/?$/i.test(url.pathname) ||
-            /^\/(?:discover|search|you|pages|stream|stations)\//i.test(url.pathname)) return;
+            || !paths[type].test(url.pathname) ||
+            /^\/(?:discover|search|you|pages|stream|stations|charts|popular)(?:\/|$)/i.test(url.pathname)) return;
         return 'https://soundcloud.com' + url.pathname.replace(/\/$/, '');
     } catch { return; }
 }
@@ -63,12 +74,48 @@ function cover(value: unknown) {
     } catch { /* invalid address */ }
 }
 
-function parsePage(html: string): Row | undefined {
+function author(data: Row): TrackAuthor | undefined {
+    const name = tidy(data.username);
+    if (name) return { name, id: identifier(data.id), url: permalink(data.permalink_url, 'profile'),
+        avatar: cover(data.avatar_url), verified: typeof data.verified === 'boolean' ? data.verified : undefined };
+}
+
+function parsePage(html: string, type = 'sound'): Row | undefined {
     const raw = /window\.__sc_hydration\s*=\s*(\[[\s\S]*?\])\s*;?\s*<\/script>/i.exec(html)?.[1];
     if (!raw) return;
     const rows: unknown = JSON.parse(raw);
     if (!Array.isArray(rows)) return;
-    return rows.find(x => obj(x).hydratable === 'sound')?.data as Row | undefined;
+    return rows.find(x => obj(x).hydratable === type)?.data as Row | undefined;
+}
+
+function permitted(data: Row) {
+    return !data.secret_token && data.sharing !== 'private' && !!identifier(data.id)
+        && data.policy !== 'BLOCK' && data.policy !== 'SNIP' && data.has_drm !== true && data.drm !== true;
+}
+
+function visible(data: Row) {
+    return data.public === true && permitted(data);
+}
+
+function inCollection(track: TrackOptions, summary: CatalogCollection, position: number): TrackOptions {
+    const { type, id, title, url, author, thumbnail, trackCount } = summary;
+    return {
+        ...track, playlist: { type, id, name: title, url, author, thumbnail, trackCount, position },
+        ...(type === 'album' && {
+            album: title, albumArtist: author.name, trackNumber: position, trackTotal: trackCount,
+            releaseDate: summary.releaseDate ?? track.releaseDate, label: track.label ?? summary.label,
+            thumbnail: track.thumbnail ?? thumbnail
+        })
+    };
+}
+
+async function batch<T, U>(items: T[], read: (item: T) => Promise<U>, signal: AbortSignal) {
+    const rows: U[] = [];
+    for (let i = 0; i < items.length; i += 4) {
+        signal.throwIfAborted();
+        rows.push(...await Promise.all(items.slice(i, i + 4).map(read)));
+    }
+    return rows;
 }
 
 const key = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\u0451/g, '\u0435').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
@@ -88,7 +135,7 @@ function hasSignature(bytes: Buffer, ext: string) {
 export class SoundCloud implements AudioProvider, MetadataProvider {
     readonly name = 'soundcloud';
     readonly ytDlp: YtDlp;
-    readonly capabilities = ['search', 'metadata', 'download', 'preview', 'artwork'] as const;
+    readonly capabilities = ['search', 'metadata', 'download', 'preview', 'artwork', 'artist', 'album', 'playlist'] as const;
 
     constructor(private readonly options: SoundCloudOptions = {}, private cache = new Cache()) {
         this.ytDlp = new YtDlp(options);
@@ -127,16 +174,16 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
     private async info(url: string, signal?: AbortSignal) {
         const html = await this.page(url, signal);
         const data = html && parsePage(html);
-        if (!data || permalink(data.permalink_url) !== url || data.public !== true || data.sharing === 'private'
-            || data.policy === 'BLOCK' || data.policy === 'SNIP' || data.has_drm === true || data.drm === true) return;
-        if ((typeof data.id !== 'number' && typeof data.id !== 'string') || !/^[1-9]\d{0,14}$/.test(String(data.id))) return;
+        if (!data || permalink(data.permalink_url) !== url || !visible(data)) return;
         return data;
     }
 
     private toTrack(url: string, data: Row): TrackOptions | undefined {
         const id = String(data.id);
         const title = removeDownload(tidy(data.title)).normalize('NFC');
-        const artist = tidy(obj(data.publisher_metadata).artist) || tidy(obj(data.user).username);
+        const publisher = obj(data.publisher_metadata);
+        const uploader = author(obj(data.user));
+        const artist = tidy(publisher.artist) || uploader?.name;
         if (!title || !artist) return;
         const duration = Number(data.full_duration || data.duration);
         const milliseconds = Number.isSafeInteger(duration) && duration > 0 ? duration : undefined;
@@ -144,17 +191,174 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         const license = tidy(data.license, 50) || undefined;
         const genre = tidy(data.genre);
         const isrc = tidy(obj(data.publisher_metadata).isrc, 16);
-        const date = tidy(data.release_date, 40);
+        const composer = tidy(publisher.writer_composer);
+        const tags = tidy(data.tag_list, 2048).match(/"[^"]+"|[^\s"]+/g)?.map(tag => tag.replace(/^"|"$/g, ''));
         this.cache.set('soundcloud:id:' + id, url);
         if (isrc) this.cache.set('soundcloud:isrc:' + isrc.toUpperCase(), url);
-        return { from: this.name, id, url, title, artists: [{ name: artist }], milliseconds, license,
+        return { from: this.name, id, url, title, milliseconds, license, uploader,
+            artists: [uploader && key(artist) === key(uploader.name) ? { ...uploader, name: artist } : { name: artist }],
+            description: tidy(data.description, 8000) || undefined, tags, publishedAt: tidy(data.display_date, 40) || undefined,
+            label: tidy(data.label_name) || undefined, composers: composer ? [composer] : undefined,
+            explicit: typeof publisher.explicit === 'boolean' ? publisher.explicit : undefined,
+            album: tidy(publisher.album_title) || undefined, copyright: tidy(publisher.p_line) || undefined,
+            stats: { plays: count(data.playback_count), likes: count(data.likes_count), comments: count(data.comment_count),
+                reposts: count(data.reposts_count), downloads: count(data.download_count) },
             thumbnail: cover(data.artwork_url), genres: genre ? [genre] : undefined,
             isrc: /^[A-Z0-9]{12}$/i.test(isrc) ? isrc : undefined,
-            releaseDate: /^\d{4}-\d{2}-\d{2}/.exec(date)?.[0],
+            releaseDate: date(data.release_date),
             downloadAllowed: Boolean(file), downloadFormat: file?.ext, playbackAvailable: data.streamable === true,
             downloadAccess: file ? 'publisher-file' : data.downloadable === true && data.has_downloads_left === true
                 ? 'platform-button' : data.streamable === true && milliseconds ? 'public-stream' : 'unavailable',
             audio: file ? { source: this.name, id, license, url } : undefined };
+    }
+
+    private async catalogLinks(query: string, type: 'album' | 'playlist' | 'artist' | 'track', signal: AbortSignal) {
+        const profile = permalink(query, 'profile');
+        const kind = type === 'artist' ? 'profile' : type === 'track' ? 'track' : 'set';
+        const direct = permalink(query, kind);
+        if (direct && type !== 'track') return [direct];
+        if (!profile && (type === 'track' || /^(?:[a-z][\w+.-]*:|\/\/)/i.test(query))) {
+            throw new ValidationError('INVALID_QUERY', 'catalog', 'Expected a public SoundCloud profile or set URL.');
+        }
+        const path = type === 'album' ? 'albums' : type === 'track' ? 'tracks' : 'sets';
+        const search = type === 'artist' ? 'people' : 'sets';
+        const url = profile ? profile + '/' + path : 'https://soundcloud.com/search/' + search + '?q=' + encodeURIComponent(query);
+        const cached = this.cache.get<string[]>(url, 'search');
+        if (cached) return cached;
+        const html = await this.page(url, signal);
+        if (!html) return [];
+        const links = new Set<string>();
+        const pattern = profile ? /<a itemprop="url" href="(\/[\w/-]+)"/gi : /<h2>\s*<a href="(\/[\w/-]+)"/gi;
+        for (const match of html.matchAll(pattern)) {
+            const link = permalink('https://soundcloud.com' + match[1], kind);
+            if (link && (!profile || link.startsWith(profile + '/'))) links.add(link);
+            if (links.size === 10) break;
+        }
+        this.cache.set(url, [...links], 'search');
+        return [...links];
+    }
+
+    async searchArtists(query: string, limit: number, signal: AbortSignal) {
+        const links = await this.catalogLinks(query, 'artist', signal);
+        const rows = await batch(links.slice(0, limit), async (url): Promise<CatalogArtist | undefined> => {
+            const cached = this.cache.get<CatalogArtist>(url);
+            if (cached) return cached;
+            const html = await this.page(url, signal);
+            const data = html && parsePage(html, 'user');
+            const user = data && author(data);
+            if (!data || !user || user.url !== url || !user.id) return;
+            const artist: CatalogArtist = { ...user, type: 'artist', from: this.name, id: user.id, url,
+                description: tidy(data.description, 8000) || undefined, followers: count(data.followers_count),
+                trackCount: count(data.track_count), playlistCount: count(data.playlist_count),
+                city: tidy(data.city) || undefined, countryCode: tidy(data.country_code) || undefined };
+            this.cache.set(url, artist);
+            return artist;
+        }, signal);
+        return rows.filter(row => row !== undefined);
+    }
+
+    async artistTracks(profile: string, limit: number, signal: AbortSignal) {
+        const links = await this.catalogLinks(profile, 'track', signal);
+        const rows = await batch(links.slice(0, limit), async url => {
+            const data = await this.info(url, signal);
+            return data && this.toTrack(url, data);
+        }, signal);
+        return rows.filter(row => row !== undefined);
+    }
+
+    private async readSet(url: string, signal: AbortSignal) {
+        const cached = this.cache.get<SoundCloudSet>(url);
+        if (cached) return cached;
+        const html = await this.page(url, signal);
+        const data = html && parsePage(html, 'playlist');
+        if (!data || !visible(data) || permalink(data.permalink_url, 'set') !== url || !Array.isArray(data.tracks)) return;
+        const owner = author(obj(data.user));
+        const title = tidy(data.title);
+        if (!owner || !title) return;
+        const tracks = data.tracks.map(item => {
+            const row = obj(item);
+            const link = permalink(row.permalink_url);
+            const track = link && visible(row) ? this.toTrack(link, row) : undefined;
+            const stub = !row.permalink_url && row.kind === 'track' && row.public === undefined && permitted(row);
+            return { id: track || stub ? identifier(row.id) : undefined, track };
+        });
+        const genre = tidy(data.genre);
+        const summary: CatalogCollection = {
+            type: data.is_album === true ? 'album' : 'playlist', from: this.name, id: String(data.id),
+            title, url, author: owner, trackCount: count(data.track_count) ?? tracks.length,
+            releaseType: tidy(data.set_type) || undefined, releaseDate: date(data.release_date),
+            thumbnail: cover(data.artwork_url) ?? tracks[0]?.track?.thumbnail, milliseconds: count(data.duration),
+            description: tidy(data.description, 8000) || undefined, genres: genre ? [genre] : undefined,
+            label: tidy(data.label_name) || undefined, likes: count(data.likes_count)
+        };
+        this.cache.set('soundcloud:set:' + summary.id, url);
+        this.cache.set(url, { summary, tracks });
+        return { summary, tracks };
+    }
+
+    async searchCollections(query: string, type: 'album' | 'playlist', limit: number, signal: AbortSignal) {
+        const links = await this.catalogLinks(query, type, signal);
+        const results: CatalogCollection[] = [];
+        for (let i = 0; i < links.length && results.length < limit; i += 4) {
+            signal.throwIfAborted();
+            const sets = await Promise.all(links.slice(i, i + 4).map(url => this.readSet(url, signal)));
+            for (const set of sets) if (set?.summary.type === type) results.push(set.summary);
+        }
+        return results.slice(0, limit);
+    }
+
+    /** Enrich only when one release from this uploader contains the exact track ID. */
+    async albumFor(track: Track, signal: AbortSignal) {
+        const profile = permalink(track.uploader?.url, 'profile');
+        if (!profile || !track.id || track.from !== this.name) return;
+        const links = await this.catalogLinks(profile, 'album', signal);
+        const sets = await batch(links, url => this.readSet(url, signal), signal);
+        const matches = sets.flatMap(set => {
+            if (set?.summary.type !== 'album' || set.summary.author.url !== profile) return [];
+            return set.tracks.flatMap((row, i) => row.id === track.id ? [inCollection(track, set.summary, i + 1)] : []);
+        });
+        if (matches.length === 1) return matches[0];
+    }
+
+    async collection(input: string, type: 'album' | 'playlist', signal: AbortSignal, offset = 0, limit?: number) {
+        const id = identifier(input);
+        const url = permalink(id ? this.cache.get<string>('soundcloud:set:' + id) : input, 'set');
+        const set = url && await this.readSet(url, signal);
+        if (!set || set.summary.type !== type || (id && set.summary.id !== id)) {
+            throw new ProviderError('COLLECTION_NOT_FOUND', 'collection', 'Use a public set URL or a known ID of the requested type.');
+        }
+        const { summary, tracks } = set;
+        const end = Math.min(summary.trackCount, offset + (limit ?? summary.trackCount));
+        const selected = tracks.slice(offset, end);
+        if (selected.length < end - offset || selected.some(row => !row.id)) {
+            throw new ProviderError('INCOMPLETE_COLLECTION', 'collection', 'A recording is private, restricted or missing.');
+        }
+        const missing = new Set<string>();
+        const links = new Map<string, string>();
+        for (const { id, track } of selected) {
+            if (track || !id) continue;
+            const known = permalink(this.cache.get<string>('soundcloud:id:' + id));
+            if (known) links.set(id, known);
+            else missing.add(id);
+        }
+        const ids = [...missing];
+        for (let i = 0; i < ids.length; i += 25) {
+            const resolved = await this.ytDlp.trackLinks(ids.slice(i, i + 25), signal);
+            for (const [id, link] of resolved) links.set(id, link);
+        }
+        const rows = await batch(selected, async item => {
+            if (item.track) return item.track;
+            const link = permalink(links.get(item.id!));
+            const data = link && await this.info(link, signal);
+            const track = link && data && this.toTrack(link, data);
+            if (!track || track.id !== item.id) {
+                throw new ProviderError('INCOMPLETE_COLLECTION', 'collection', 'Cannot verify SoundCloud track ' + item.id + '.');
+            }
+            item.track = track;
+            return track;
+        }, signal);
+        this.cache.set(url, set);
+        return rows.map((track, i) => inCollection(track, summary, offset + i + 1));
     }
 
     private async links(query: string, limit: number, signal?: AbortSignal) {

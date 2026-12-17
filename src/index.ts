@@ -5,7 +5,7 @@ export { Downloader, type AudioFile, type AudioPreview, type DownloadOptions, ty
 export { validateAudio, probeAudio, type AudioFormatName } from './audio/FFmpeg';
 export { Metadata, type MetadataOptions } from './Metadata';
 export { Matcher } from './Matcher';
-export { Track, type TrackOptions, type TrackAuthor, type PlaylistInfo } from './Track';
+export { Track, type TrackOptions, type TrackAuthor, type PlaylistInfo, type CatalogArtist, type CatalogCollection } from './Track';
 export { Local } from './providers/Local';
 export { SoundCloud, type SoundCloudOptions } from './providers/SoundCloud';
 export { YtDlp, type YtDlpOptions, type YtDlpSearchOptions, type SoundCloudMetadata, type AudioFormat } from './providers/YtDlpSearch';
@@ -21,4 +21,4 @@ export * from './Storage';
 export * from './Tracks';
 export * from './Playlists';
 export * from './providers/Registry';
-export type { Capability, Provider } from './providers/types';
+export type { Capability, Provider, CatalogOptions } from './providers/types';

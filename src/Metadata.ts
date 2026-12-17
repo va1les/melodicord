@@ -237,10 +237,17 @@ export class Metadata {
     async batchUpdate(files: string[], tags: MetadataOptions) {
         for (const file of files) await this.write(file, tags);
     }
+    /** Map a selected recording to editable tags. */
+    static fromTrack(track: Track): MetadataOptions {
+        return { title: track.title, artist: track.artists.length ? track.artists.map(a => a.name) : undefined,
+            album: track.album, albumArtist: track.albumArtist, genre: track.genres, isrc: track.isrc,
+            trackTotal: track.trackTotal, discTotal: track.discTotal, composer: track.composers,
+            publisher: track.label, copyright: track.copyright, bpm: track.bpm,
+            trackNumber: track.trackNumber, discNumber: track.discNumber, releaseDate: track.releaseDate };
+    }
+
     /** Apply fields from a developer-selected catalog result. */
     async fill(filename: string, track: Track) {
-        await this.write(filename, { title: track.title, artist: track.artists.length ? track.artists.map(a => a.name) : undefined,
-            album: track.album, albumArtist: track.albumArtist, genre: track.genres, isrc: track.isrc,
-            trackNumber: track.trackNumber, discNumber: track.discNumber, releaseDate: track.releaseDate });
+        await this.write(filename, Metadata.fromTrack(track));
     }
 }

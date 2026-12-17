@@ -1,17 +1,66 @@
 export interface TrackAuthor {
     name: string;
+    id?: string;
     url?: string;
+    avatar?: string;
+    verified?: boolean;
 }
 
 export interface PlaylistInfo {
     type: 'album' | 'playlist' | 'artist';
+    id?: string;
+    position?: number;
+    trackCount?: number;
     name?: string;
     author?: TrackAuthor;
     url?: string;
     thumbnail?: string;
 }
 
+export interface CatalogCollection {
+    type: 'album' | 'playlist';
+    from: string;
+    id: string;
+    url: string;
+    title: string;
+    author: TrackAuthor;
+    trackCount: number;
+    releaseType?: string;
+    releaseDate?: string;
+    thumbnail?: string;
+    description?: string;
+    milliseconds?: number;
+    genres?: string[];
+    label?: string;
+    likes?: number;
+}
+
+export interface CatalogArtist extends TrackAuthor {
+    type: 'artist';
+    from: string;
+    id: string;
+    url: string;
+    description?: string;
+    followers?: number;
+    trackCount?: number;
+    playlistCount?: number;
+    city?: string;
+    countryCode?: string;
+}
+
 export interface TrackOptions {
+    uploader?: TrackAuthor;
+    description?: string;
+    publishedAt?: string;
+    tags?: string[];
+    explicit?: boolean;
+    label?: string;
+    composers?: string[];
+    copyright?: string;
+    bpm?: number;
+    trackTotal?: number;
+    discTotal?: number;
+    stats?: { plays?: number; likes?: number; reposts?: number; comments?: number; downloads?: number };
     id?: string;
     ids?: Record<string, string>;
     mbid?: string;
@@ -49,6 +98,18 @@ function formatTime(milliseconds: number) {
 }
 
 export class Track implements TrackOptions {
+    readonly uploader?: TrackAuthor;
+    readonly description?: string;
+    readonly publishedAt?: string;
+    readonly tags?: string[];
+    readonly explicit?: boolean;
+    readonly label?: string;
+    readonly composers?: string[];
+    readonly copyright?: string;
+    readonly bpm?: number;
+    readonly trackTotal?: number;
+    readonly discTotal?: number;
+    readonly stats?: TrackOptions['stats'];
     readonly id?: string;
     readonly ids: Record<string, string>;
     readonly mbid?: string;
@@ -79,6 +140,18 @@ export class Track implements TrackOptions {
     private position = () => 0;
 
     constructor(options: TrackOptions) {
+        this.uploader = options.uploader;
+        this.description = options.description;
+        this.publishedAt = options.publishedAt;
+        this.tags = options.tags;
+        this.explicit = options.explicit;
+        this.label = options.label;
+        this.composers = options.composers;
+        this.copyright = options.copyright;
+        this.bpm = options.bpm;
+        this.trackTotal = options.trackTotal;
+        this.discTotal = options.discTotal;
+        this.stats = options.stats;
         this.id = options.id;
         this.ids = { ...options.ids };
         if (options.id) this.ids[options.from] = options.id;
@@ -122,6 +195,25 @@ export class Track implements TrackOptions {
 
     get duration() {
         return this.milliseconds === undefined ? undefined : formatTime(this.milliseconds);
+    }
+
+    /** Public recording data without process state, local paths or audio transport URLs. */
+    toJSON() {
+        const { local, ...ids } = this.ids;
+        return {
+            type: 'track' as const, id: this.from === 'local' ? undefined : this.id, ids, from: this.from,
+            title: this.title, url: this.url, artists: this.artists, uploader: this.uploader,
+            album: this.album, albumArtist: this.albumArtist, playlist: this.playlist,
+            trackNumber: this.trackNumber, trackTotal: this.trackTotal, discNumber: this.discNumber,
+            discTotal: this.discTotal, milliseconds: this.milliseconds, duration: this.duration,
+            releaseDate: this.releaseDate, publishedAt: this.publishedAt, thumbnail: this.thumbnail,
+            isrc: this.isrc, mbid: this.mbid, releaseMbid: this.releaseMbid, version: this.version,
+            genres: this.genres, tags: this.tags, description: this.description, explicit: this.explicit,
+            label: this.label, composers: this.composers, copyright: this.copyright, bpm: this.bpm,
+            license: this.license, stats: this.stats, playbackAvailable: this.playbackAvailable,
+            downloadAllowed: this.downloadAllowed, downloadAccess: this.downloadAccess,
+            downloadFormat: this.downloadFormat, audioSource: this.audio?.source
+        };
     }
 
     get positionMs() {

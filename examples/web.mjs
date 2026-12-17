@@ -8,8 +8,15 @@ export function createSearchRoute() {
             const query = new URL(request.url).searchParams.get('q')?.trim();
             if (!query || query.length > 120 || /[:/]/.test(query)) return new Response(null, { status: 400 });
             try {
-                const results = await music.search(query, { source: 'soundcloud', limit: 5, signal: request.signal });
-                return Response.json(results.map(t => ({ title: t.title, artist: t.author?.name, duration: t.duration })));
+                const type = new URL(request.url).searchParams.get('type') ?? 'track';
+                const options = { source: 'soundcloud', limit: 5, signal: request.signal };
+                switch (type) {
+                    case 'track': return Response.json(await music.search(query, options));
+                    case 'album': return Response.json(await music.searchAlbums(query, options));
+                    case 'playlist': return Response.json(await music.searchPlaylists(query, options));
+                    case 'artist': return Response.json(await music.searchArtists(query, options));
+                    default: return new Response(null, { status: 400 });
+                }
             } catch {
                 return Response.json({ error: 'Search unavailable' }, { status: 502 });
             }

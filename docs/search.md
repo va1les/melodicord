@@ -17,12 +17,49 @@ Use one-based `page` with `limit`, or zero-based `offset`. Limits apply after de
 
 `Matcher.score`, `rank` and `match` use declared version, title, artist, duration, album and ISRC. The automatic match needs 90 points with a 10-point margin. This is a heuristic. Inspect candidate URLs before choosing a recording.
 
+## Albums, playlists and artists
+
+These queries return separate typed lists. Each accepts `{ source, limit, signal }` and uses the first capable catalog by default. Use `source: 'soundcloud'` to select it explicitly.
+
+```js
+const albums = await client.searchAlbums('NEWLIGHTCHILD');
+const playlists = await client.searchPlaylists('NEWLIGHTCHILD', { limit: 3 });
+const profiles = await client.searchArtists('smazzi');
+const artist = profiles.find(row => row.url === 'https://soundcloud.com/smazzi-raxat');
+if (artist) {
+    const uploads = await client.artistTracks(artist.url);
+    const releases = await client.searchAlbums(artist.url);
+    console.log(artist.followers, uploads.length, releases.length);
+}
+const album = albums[0];
+if (album) {
+    const page = await client.collection(album.from, album.url, album.type, { offset: 0, limit: 5 });
+    const picture = await client.artwork.search(album);
+    console.log(album.trackCount, picture?.data.length, page.map(track => track.toJSON()));
+}
+```
+
+SoundCloud exposes a public window of up to ten links per artist, profile or set query. Text search for sets includes both playlists and releases. Results are filtered by the platform's album flag. The album list includes EPs and singles when marked as releases. Use `releaseType` for the supplied category. A profile URL scopes the search to that account. A public set URL selects a single collection. Check the URL and owner when names collide.
+
+Call `client.collection(from, url, type)` for the full list or pass a zero-based offset and limit. A numeric set ID works while the matching URL is cached in the same client. Keep the public permalink for later visits. The fourth argument also accepts an AbortSignal directly. SoundCloud typically embeds the first five records. Additional IDs require yt-dlp for public permalink resolution, followed by identity checks on the track pages. Large lists can exceed the provider timeout. Request pages of 5–10 items for interactive UIs. Missing, restricted or changed entries fail the requested page with `INCOMPLETE_COLLECTION`. A missing or mismatched set raises `COLLECTION_NOT_FOUND`. Repetitions and provider order are preserved. Album tracks carry one-based track numbers and release tags. Playlist position is separate in `track.playlist.position`.
+
+### Track details for web applications
+
+```js
+const track = await client.details('https://soundcloud.com/newlightchildsss/signal', { includeAlbum: true });
+const response = Response.json(track);
+```
+
+The optional album lookup checks the uploader's visible releases for a unique exact track ID. It skips ambiguous matches and adds no catalog requests to ordinary track searches. A publication timestamp (`publishedAt`) is distinct from a declared release date. Uploader and credited artist can differ. Stats, tags, explicit flag, label, rights, composers, artist profile, identifiers and artwork depend on the source. Missing fields are omitted in JSON. `thumbnail` is the catalog image, and `artwork.search` tries higher-resolution versions.
+
+`JSON.stringify(track)` calls `track.toJSON()`. Its type is always `track`, with collection context under `playlist`. The output includes formatted duration and milliseconds. It leaves out local file identifiers, absolute filenames, requester identity, playback clock and private audio transport objects. Keep the original Track on the server for audio operations. Re-resolve user selections by public URL and verify IDs. Use trusted providers and render all catalog text as plain text. See [the Fetch route](https://github.com/va1les/melodicord/blob/dev/v2/examples/web.mjs) for `?q=...&type=track|album|playlist|artist`.
+
 ## Implementing a provider
 
 Register an object with a unique `name` and an async `search(query, options)` returning TrackOptions. Always return stable `id` and `from`. `capabilities` lists supported features, including search, metadata, download, preview, artwork, album, playlist, artist, lyrics and similar. Capability labels describe the adapter. They do not automatically provide endpoints.
 
 - Implement `resolve(track, signal, purpose)` to return an authorized local filename or a source with `open(signal)` returning a Node readable. Include source, ID, license and public attribution URL where available. A missing recording returns undefined. Throw for denied access, timeouts and failed requests. Mark playback-only streams `streamOnly: true`.
-- `client.collection(name, id, 'playlist' | 'album')` requires the matching capability and a provider collection method. Pass its results to `downloadMany`. `client.similar(track)` requires a similar method.
+- Implement `searchCollections`, `searchArtists`, `artistTracks` and `albumFor` as supported. `client.collection(name, id, 'playlist' | 'album')` requires the matching capability and a provider collection method. Honor its optional offset and limit for paging. Pass its results to `downloadMany`. `client.similar(track)` requires a similar method.
 - `providers.register(adapter, { priority, timeout, interval, retries })`, `configure`, `enable`, `disable`, `remove`, `get` and `list` control selection. Higher priority runs first. `check(name)` runs the adapter's health probe, or returns undefined when unsupported.
 - Request intervals, timeouts and transient retries apply to registry catalog calls. Adapters manage their own internal HTTP limits and cancellation. Handle 429 responses in the adapter and respect the service's retry policy. SoundCloud accepts a trusted `fetch` function and timeout. Custom providers must enforce URL, network and authorization rules.
 - Providing either constructor provider array replaces automatic SoundCloud registration. Use `soundCloud: {}` to include it explicitly.

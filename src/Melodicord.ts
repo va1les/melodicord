@@ -11,7 +11,7 @@ import { formats } from './audio/FFmpeg';
 import { SoundCloud } from './providers/SoundCloud';
 import { Track } from './Track';
 import { Local } from './providers/Local';
-import { AudioUnavailableError, type AudioPurpose, type AudioSource, type SearchOptions } from './providers/types';
+import { AudioUnavailableError, type AudioPurpose, type AudioSource, type CatalogOptions, type SearchOptions } from './providers/types';
 import { ProviderRegistry } from './providers/Registry';
 import { Audio } from './Audio';
 import { Artwork } from './Artwork';
@@ -23,7 +23,7 @@ import { Playlists } from './Playlists';
 import { configure, type MelodicordOptions } from './Config';
 import { searchCatalogs, type SearchResults } from './Search';
 import { Diagnostics, tools } from './audio/Tools';
-import { failure, Logger, MelodicordError, ProviderError, TaskQueue, ValidationError } from './Runtime';
+import { failure, integer, Logger, MelodicordError, ProviderError, TaskQueue, ValidationError } from './Runtime';
 
 export type { MelodicordOptions, SearchResults };
 export type SavedFile = Awaited<ReturnType<Downloader['exportAudio']>> & {
@@ -164,10 +164,60 @@ export class Melodicord extends EventEmitter<MusicEvents> {
     }
 
     /** Resolve a permalink, identifier or search to one record. */
-    async details(query: string, options: SearchOptions = {}) {
-        const [track] = await this.search(query, { limit: 1, ...options });
+    async details(query: string, options: SearchOptions & { includeAlbum?: boolean } = {}) {
+        const { includeAlbum, ...search } = options;
+        const [track] = await this.search(query, { limit: 1, ...search });
         if (!track) throw new ProviderError('TRACK_NOT_FOUND', 'details', 'No matching recording.');
+        if (includeAlbum && !track.playlist) {
+            const source = this.providers.get(track.from);
+            if (source.albumFor) {
+                const row = await this.providers.request(source, signal => source.albumFor!(track, signal), this.signal(options.signal));
+                if (row && row.from === track.from && row.id === track.id) return new Track(row);
+            }
+        }
         return track;
+    }
+
+    private catalog(query: string, options: CatalogOptions, type: 'album' | 'playlist' | 'artist') {
+        const text = query.trim().replace(/^(?:soundcloud|sc):\s*/i, '');
+        if (!text || text.length > 500 || /\p{Cc}/u.test(text)) {
+            throw new ValidationError('INVALID_QUERY', 'catalog', 'Expected a title, artist or public URL.');
+        }
+        const name = options.source ?? (/^(?:soundcloud|sc):/i.test(query.trim()) ? 'soundcloud' :
+            this.providers.catalogs.find(p => p.capabilities?.includes(type))?.name);
+        if (!name) throw new ProviderError('UNSUPPORTED', 'catalog', 'No provider for ' + type + ' search.');
+        return { source: this.providers.get(name), text, limit: integer(options.limit ?? 8, 'limit', 1, 1000) };
+    }
+
+    private async searchCollections(query: string, type: 'album' | 'playlist', options: CatalogOptions) {
+        const { source, text, limit } = this.catalog(query, options, type);
+        if (!source.searchCollections) throw new ProviderError('UNSUPPORTED', 'catalog', 'Collection search unavailable.');
+        return this.providers.request(source, signal => source.searchCollections!(text, type, limit, signal), this.signal(options.signal));
+    }
+
+    /** Find releases by text, artist profile or collection URL. */
+    searchAlbums(query: string, options: CatalogOptions = {}) {
+        return this.searchCollections(query, 'album', options);
+    }
+
+    /** Find playlists without mixing their tracks into search results. */
+    searchPlaylists(query: string, options: CatalogOptions = {}) {
+        return this.searchCollections(query, 'playlist', options);
+    }
+
+    /** Find public artist profiles. */
+    async searchArtists(query: string, options: CatalogOptions = {}) {
+        const { source, text, limit } = this.catalog(query, options, 'artist');
+        if (!source.searchArtists) throw new ProviderError('UNSUPPORTED', 'catalog', 'Artist search unavailable.');
+        return this.providers.request(source, signal => source.searchArtists!(text, limit, signal), this.signal(options.signal));
+    }
+
+    /** List public tracks from one artist profile. */
+    async artistTracks(profile: string, options: CatalogOptions = {}) {
+        const { source, text, limit } = this.catalog(profile, options, 'artist');
+        if (!source.artistTracks) throw new ProviderError('UNSUPPORTED', 'catalog', 'Artist tracks unavailable.');
+        const rows = await this.providers.request(source, signal => source.artistTracks!(text, limit, signal), this.signal(options.signal));
+        return rows.map(row => new Track(row));
     }
 
     /** Fetch recommendations from a capable provider. */
@@ -179,12 +229,16 @@ export class Melodicord extends EventEmitter<MusicEvents> {
     }
 
     /** Resolve a remote playlist or album if the provider implements collections. */
-    async collection(provider: string, id: string, type: 'playlist' | 'album', signal?: AbortSignal) {
+    async collection(provider: string, id: string, type: 'playlist' | 'album',
+        options: AbortSignal | Pick<SearchOptions, 'offset' | 'limit' | 'signal'> = {}) {
         const source = this.providers.get(provider);
         if (!source.collection || !source.capabilities?.includes(type)) {
             throw new ProviderError('UNSUPPORTED', 'collection', 'Provider does not support this collection type.');
         }
-        const rows = await this.providers.request(source, abort => source.collection!(id, type, abort), this.signal(signal));
+        const { signal, offset = 0, limit } = options instanceof AbortSignal ? { signal: options } : options;
+        integer(offset, 'offset', 0, 10000);
+        if (limit !== undefined) integer(limit, 'limit', 1, 1000);
+        const rows = await this.providers.request(source, abort => source.collection!(id, type, abort, offset, limit), this.signal(signal));
         return rows.map(row => new Track(row));
     }
 
@@ -300,7 +354,8 @@ export class Melodicord extends EventEmitter<MusicEvents> {
         const signal = this.signal(settings.signal);
         signal.throwIfAborted();
         const key = createHash('sha256').update(JSON.stringify([
-            typeof input === 'string' ? input : [input.from, input.id, input.url, input.title, input.author?.name],
+            typeof input === 'string' ? input : [input.from, input.id, input.url, input.title, input.artists,
+                input.album, input.albumArtist, input.trackNumber, input.trackTotal, input.releaseDate, input.thumbnail],
             resolve(settings.output), settings.filename, settings.format, settings.bitrate, settings.metadata,
             settings.preview, settings.requireCover, settings.fallback, settings.onConflict, settings.maxBytes,
             Buffer.isBuffer(settings.cover) ? createHash('sha256').update(settings.cover).digest('hex') : settings.cover

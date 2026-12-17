@@ -15,6 +15,80 @@ const publication = {
 const html = data => new Response('<script>window.__sc_hydration = ' +
     JSON.stringify([{hydratable:'sound',data}]) + ';</script>');
 
+test('catalog separates releases and playlists, resolves missing IDs in order and preserves album context', async t => {
+    const profile = 'https://soundcloud.com/gonegoose';
+    const owner = { id: 8, username: 'Gone Goose', permalink_url: profile, verified: true };
+    const album = profile + '/sets/album';
+    const list = profile + '/sets/favorites';
+    const song = { ...publication, user: owner, publisher_metadata: { explicit: false }, playback_count: 0 };
+    const next = { ...song, title: 'Again', id: 67890, permalink_url: profile + '/again' };
+    const page = (hydratable, data) => new Response('<script>window.__sc_hydration = ' +
+        JSON.stringify([{ hydratable, data }]) + ';</script>');
+    const client = new Melodicord({ soundCloud: { fetch: async path => {
+        if (path.endsWith('/search/sets?q=Goose')) {
+            return new Response('<h2><a href="/gonegoose/sets/favorites"></a></h2><h2><a href="/gonegoose/sets/album"></a></h2>');
+        }
+        if (path === profile) return page('user', owner);
+        if (path === profile + '/albums') return new Response('<a itemprop="url" href="/gonegoose/sets/album">');
+        if (path === next.permalink_url) return html(next);
+        if (path === album || path === list) return page('playlist', {
+            user: owner, id: path === album ? 11 : 22, title: 'Set', permalink_url: path, public: true,
+            is_album: path === album, release_date: '2025-01-03T00:00:00Z', track_count: 3,
+            tracks: [song, { kind: 'track', id: next.id, policy: 'MONETIZE' }, song]
+        });
+        assert.fail('Unexpected catalog request');
+    } } });
+    t.after(() => client.dispose());
+    const resolve = t.mock.method(client.soundCloud.ytDlp, 'trackLinks', async ids => {
+        assert.deepEqual(ids, ['67890']);
+        return new Map([['67890', next.permalink_url]]);
+    });
+    const [artist] = await client.searchArtists(profile);
+    assert.equal(artist.verified, true);
+    const albums = await client.searchAlbums('sc: Goose');
+    assert.deepEqual(albums.map(row => row.url), [album]);
+    const [playlist] = await client.searchPlaylists('Goose');
+    const [first] = await client.collection(playlist.from, list, 'playlist', { limit: 1 });
+    assert.equal(first.album, undefined);
+    assert.equal(first.trackNumber, undefined);
+    assert.equal(resolve.mock.callCount(), 0);
+    const tracks = await client.collection('soundcloud', albums[0].id, 'album');
+    assert.deepEqual(tracks.map(track => track.id), ['12345', '67890', '12345']);
+    const [second] = await client.collection('soundcloud', album, 'album', { offset: 1, limit: 1 });
+    assert.equal(resolve.mock.callCount(), 1);
+    assert.equal(second.trackNumber, 2);
+    assert.equal(second.trackTotal, 3);
+    assert.equal(second.releaseDate, '2025-01-03');
+    assert.equal(second.albumArtist, artist.name);
+    assert.equal((await client.details(next.permalink_url, { includeAlbum: true })).trackNumber, 2);
+    second.requestedBy = 'private';
+    second.filename = 'private.mp3';
+    second.audio = { source: 'example', id: 'private', url: 'https://private.example' };
+    const data = JSON.parse(JSON.stringify(second));
+    assert.equal(data.duration, '04:50');
+    assert.equal(data.stats.plays, 0);
+    assert.equal(data.explicit, false);
+    assert.equal(data.playlist.id, '11');
+    assert.ok(!JSON.stringify(data).includes('private'));
+    await assert.rejects(client.collection('soundcloud', album, 'playlist'), { code: 'COLLECTION_NOT_FOUND' });
+    await assert.rejects(client.searchAlbums(album + '?secret_token=x'), { code: 'INVALID_QUERY' });
+});
+
+test('a set never substitutes a private track or a different recording for a missing ID', async t => {
+    const album = 'https://soundcloud.com/gonegoose/sets/test';
+    const music = new Melodicord({ soundCloud: { fetch: async path => path === url ? html(publication) :
+        new Response('<script>window.__sc_hydration = ' + JSON.stringify([{ hydratable: 'playlist', data: {
+            user: publication.user, public: true, is_album: true, title: 'Test', id: 10, permalink_url: album,
+            tracks: [{ id: 42, kind: 'track' }, { ...publication, public: false }]
+        } }]) + ';</script>') } });
+    t.after(() => music.dispose());
+    const resolve = t.mock.method(music.soundCloud.ytDlp, 'trackLinks', async () => new Map([['42', url]]));
+    await assert.rejects(music.collection('soundcloud', album, 'album'), { code: 'INCOMPLETE_COLLECTION' });
+    assert.equal(resolve.mock.callCount(), 0);
+    await assert.rejects(music.collection('soundcloud', album, 'album', { limit: 1 }), { code: 'INCOMPLETE_COLLECTION' });
+    assert.equal(resolve.mock.callCount(), 1);
+});
+
 test('default search uses public SoundCloud links, caches copies and rechecks access before playback', async t => {
     const music = new Melodicord();
     let policy = 'ALLOW';

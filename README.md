@@ -58,6 +58,29 @@ try {
 
 Only save recordings and images you have permission to use. Availability can change between search and transfer. A public stream alone does not grant redistribution rights. See [SoundCloud behavior](docs/soundcloud.md).
 
+## Browse a catalog
+
+```js
+import { Melodicord } from 'melodicord';
+
+const music = new Melodicord();
+try {
+    const [artist] = await music.searchArtists('NEWLIGHTCHILD', { limit: 1 });
+    if (artist) {
+        const albums = await music.searchAlbums(artist.url);
+        const album = albums.find(item => item.title === 'PROJECT PRIZRAK');
+        if (album) {
+            const tracks = await music.collection(album.from, album.url, album.type, { limit: 5 });
+            console.log(JSON.stringify({ artist, album, tracks }));
+        }
+    }
+} finally {
+    await music.dispose();
+}
+```
+
+Use `searchPlaylists` for curated sets and `artistTracks` for uploads by profile URL. The demo understands `album: NEWLIGHTCHILD`, `playlist: NEWLIGHTCHILD` and `artist: smazzi`. See [catalog details and JSON](docs/search.md#albums-playlists-and-artists) for pagination and exact release matching.
+
 ## Local workflow
 
 ```js
@@ -104,7 +127,7 @@ console.log(client.cache.get('recent'));
 await client.dispose();
 ```
 
-SoundCloud is the only built-in online provider. Register additional adapters to enable other catalog prefixes. Provider support for IDs, metadata, availability and collection types varies. SoundCloud text search reads public pages and may break if they change. It exposes up to eight results. No remote collection, recommendation or lyrics service ships with the SDK.
+SoundCloud is the only built-in online provider. Register additional adapters to enable other catalog prefixes. Provider support for IDs, metadata, availability and collection types varies. SoundCloud text search reads public pages and may break if they change. It exposes up to eight track results per query. Recommendations and lyrics lookup require a custom adapter.
 
 ## Modules
 

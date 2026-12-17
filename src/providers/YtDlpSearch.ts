@@ -216,6 +216,24 @@ export class YtDlp {
         return searchSoundCloudMetadata(query, { ...options, executable: this.executable });
     }
 
+    /** Resolve public numeric track references without downloading media or returning signed URLs. */
+    async trackLinks(ids: string[], signal: AbortSignal) {
+        if (!ids.length || ids.length > 25 || ids.some(id => !/^[1-9]\d{0,14}$/.test(id))) {
+            throw new RangeError('Expected up to 25 SoundCloud track IDs.');
+        }
+        const output = await run(this.executable, [...isolated, '--no-cookies', '--socket-timeout', '8',
+            '--retries', '0', '--extractor-retries', '0', '--use-extractors', '^soundcloud$',
+            '--simulate', '--skip-download', '--print', '%(id)s %(webpage_url)s', '--',
+            ...ids.map(id => 'https://api-v2.soundcloud.com/tracks/' + id)], 30000, signal);
+        const links = new Map<string, string>();
+        for (const line of output.split(/\r?\n/)) {
+            const [id, value] = line.split(' ');
+            const url = publicPage(value);
+            if (id && ids.includes(id) && url) links.set(id, url);
+        }
+        return links;
+    }
+
     /** Report installed version and supported SoundCloud extractors. */
     async diagnose(signal?: AbortSignal) {
         const version = await run(this.executable, [...isolated, '--version'], 10000, signal);

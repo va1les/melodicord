@@ -1,6 +1,8 @@
 import type { Readable } from 'node:stream';
 import { MelodicordError } from '../Runtime';
-import type { Track, TrackOptions } from '../Track';
+import type { CatalogArtist, CatalogCollection, Track, TrackOptions } from '../Track';
+
+export type CatalogOptions = Pick<SearchOptions, 'source' | 'limit' | 'signal'>;
 
 export interface SearchOptions {
     limit?: number;
@@ -23,7 +25,11 @@ export interface MetadataProvider {
     readonly capabilities?: readonly Capability[];
     check?(signal: AbortSignal): Promise<boolean>;
     similar?(track: Track, signal: AbortSignal): Promise<TrackOptions[]>;
-    collection?(id: string, type: 'playlist' | 'album', signal: AbortSignal): Promise<TrackOptions[]>;
+    searchCollections?(query: string, type: 'album' | 'playlist', limit: number, signal: AbortSignal): Promise<CatalogCollection[]>;
+    searchArtists?(query: string, limit: number, signal: AbortSignal): Promise<CatalogArtist[]>;
+    artistTracks?(url: string, limit: number, signal: AbortSignal): Promise<TrackOptions[]>;
+    albumFor?(track: Track, signal: AbortSignal): Promise<TrackOptions | undefined>;
+    collection?(id: string, type: 'playlist' | 'album', signal: AbortSignal, offset?: number, limit?: number): Promise<TrackOptions[]>;
     search(query: string, options: SearchOptions): Promise<TrackOptions[]>;
 }
 

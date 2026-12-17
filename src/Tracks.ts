@@ -15,6 +15,8 @@ export class Tracks {
         const track = new Track({ id, from: 'local', title: tags.title || parse(path).name, album: tags.album,
             artists: tags.artists?.map(name => ({ name })), albumArtist: tags.albumArtist, genres: tags.genres,
             isrc: tags.isrc, milliseconds: await this.audio.getDuration(path), audio: { id, source: 'local' },
+            trackTotal: tags.trackTotal, discTotal: tags.discTotal, composers: tags.composer,
+            label: tags.publisher, copyright: tags.copyright, bpm: tags.bpm,
             trackNumber: tags.trackNumber, discNumber: tags.discNumber, releaseDate: tags.releaseDate });
         track.filename = path;
         return track;

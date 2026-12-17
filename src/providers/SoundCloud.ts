@@ -294,13 +294,14 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         const key = 'soundcloud:track:' + url;
         const cached = this.cache.get<TrackOptions>(key);
         if (cached) return cached;
+        const shared = this.pending.has(key);
         const result = await this.lookup(key, signal, async abort => {
             const data = await this.info(url, abort);
             const track = data && this.toTrack(url, data);
             if (track) this.cache.set(key, track);
             return track;
         });
-        return result && structuredClone(result);
+        return shared ? structuredClone(result) : result;
     }
 
     private toTrack(url: string, data: Row): TrackOptions | undefined {
@@ -603,8 +604,8 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
             if (matches(row)) tracks.push(row);
         }
         if (!tracks.length && failure) throw failure;
-        if (tracks.length && !failure) {
-            this.cache.set(cacheKey, tracks, 'search');
+        if (tracks.length && !(failure instanceof ProviderError && failure.code === 'RATE_LIMIT')) {
+            this.cache.set(cacheKey, tracks, 'search', failure ? 60000 : undefined);
         }
         return tracks;
     }

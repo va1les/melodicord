@@ -246,6 +246,9 @@ test('ordered pool reuses canonical metadata, refills slots and retries only mis
     assert.equal(peak, 2);
     assert.deepEqual(calls, [1, 2, 3, 4]);
     fail = false;
+    assert.deepEqual((await music.search('group')).map(t => t.id), ['1', '3', '4']);
+    const time = Date.now();
+    t.mock.method(Date, 'now', () => time + 61000);
     assert.deepEqual((await music.search('group')).map(t => t.id), ['1', '2', '3', '4']);
     assert.equal((await music.search('Gone Goose - Song 1', { limit: 1 }))[0].id, '1');
     assert.deepEqual(calls, [1, 2, 3, 4, 2]);

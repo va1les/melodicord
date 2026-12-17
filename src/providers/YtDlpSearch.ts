@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstatSync, mkdirSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { AudioUnavailableError, ProtectedStreamError } from './types';
@@ -26,6 +27,7 @@ export interface YtDlpSearchOptions {
     /** A trusted installed executable, not a command line or untrusted request parameter. */
     executable?: string;
     python?: string;
+    ytDlpCacheDir?: string | false;
     limit?: number;
     timeoutMs?: number;
     signal?: AbortSignal;
@@ -33,7 +35,20 @@ export interface YtDlpSearchOptions {
 
 const maxStdout = 1024 * 1024;
 const isolated = ['--ignore-config', '--no-plugin-dirs', '--no-remote-components', '--no-js-runtimes',
-    '--no-cache-dir', '--no-cookies-from-browser', '--no-progress', '--encoding', 'utf-8', '--quiet', '--no-warnings'];
+    '--no-cookies-from-browser', '--no-progress', '--encoding', 'utf-8', '--quiet', '--no-warnings'];
+
+function isolation(directory?: string | false) {
+    if (directory === false) return [...isolated, '--no-cache-dir'];
+    if (directory !== undefined && (typeof directory !== 'string' || !directory.trim())) throw new RangeError('Invalid yt-dlp cache path.');
+    const path = resolve(directory ?? join(homedir(), '.cache', 'melodicord-yt-dlp-cache'));
+    mkdirSync(path, { recursive: true, mode: 0o700 });
+    const stat = lstatSync(path);
+    if (!stat.isDirectory() || (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077)))) {
+        throw new Error('Expected a private yt-dlp cache directory.');
+    }
+    return [...isolated, '--cache-dir', path];
+}
+
 const maxStderr = 32 * 1024;
 const allowedEnv = new Set(['PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'TEMP', 'TMP',
     'TMPDIR', 'LANG', 'LC_ALL', 'LC_CTYPE']);
@@ -151,7 +166,7 @@ export async function searchSoundCloudMetadata(input: string, options: YtDlpSear
     const count = Math.min(20, limit);
     const output = await run(options.python ?? executable, [
         ...options.python ? ['-I', '-m', 'yt_dlp'] : [],
-        ...isolated, '--no-cookies', '--socket-timeout', '8', '--retries', '1', '--extractor-retries', '1',
+        ...isolation(options.ytDlpCacheDir), '--no-cookies', '--socket-timeout', '8', '--retries', '1', '--extractor-retries', '1',
         '--use-extractors', '^soundcloud:search$',
         '--flat-playlist', '--simulate', '--skip-download', '--dump-single-json', '--',
         'scsearch' + count + ':' + query
@@ -177,6 +192,7 @@ export async function searchSoundCloudMetadata(input: string, options: YtDlpSear
 export interface YtDlpOptions {
     executable?: string;
     python?: string;
+    ytDlpCacheDir?: string | false;
     concurrentFragments?: number;
     preferProgressive?: boolean;
     /** Dedicated, application-provided SoundCloud cookie file for permitted original downloads. */
@@ -227,6 +243,11 @@ function failure(stderr: string, search = false) {
 export class YtDlp {
     private readonly executable: string;
     private readonly prefix: string[];
+    private isolated?: string[];
+    private get flags() {
+        return this.isolated ??= isolation(this.options.ytDlpCacheDir);
+    }
+
     constructor(private readonly options: YtDlpOptions = {}) {
         this.executable = options.python || options.executable || 'yt-dlp';
         this.prefix = options.python ? ['-I', '-m', 'yt_dlp'] : [];
@@ -236,7 +257,8 @@ export class YtDlp {
 
     /** Search public metadata with the configured executable. */
     search(query: string, options: Omit<YtDlpSearchOptions, 'executable'> = {}) {
-        return searchSoundCloudMetadata(query, { ...options, executable: this.executable, python: this.options.python });
+        return searchSoundCloudMetadata(query, { ...options, executable: this.executable, python: this.options.python,
+            ytDlpCacheDir: this.options.ytDlpCacheDir });
     }
 
     /** Resolve public numeric track references without downloading media or returning signed URLs. */
@@ -244,7 +266,7 @@ export class YtDlp {
         if (!ids.length || ids.length > 25 || ids.some(id => !/^[1-9]\d{0,14}$/.test(id))) {
             throw new RangeError('Expected up to 25 SoundCloud track IDs.');
         }
-        const output = await run(this.executable, [...this.prefix, ...isolated, '--no-cookies', '--socket-timeout', '8',
+        const output = await run(this.executable, [...this.prefix, ...this.flags, '--no-cookies', '--socket-timeout', '8',
             '--retries', '0', '--extractor-retries', '0', '--use-extractors', '^soundcloud$',
             '--simulate', '--skip-download', '--print', '%(id)s %(webpage_url)s', '--',
             ...ids.map(id => 'https://api-v2.soundcloud.com/tracks/' + id)], 30000, signal);
@@ -258,13 +280,13 @@ export class YtDlp {
     }
 
     async version(signal?: AbortSignal) {
-        return (await run(this.executable, [...this.prefix, ...isolated, '--version'], 10000, signal)).trim();
+        return (await run(this.executable, [...this.prefix, ...this.flags, '--version'], 10000, signal)).trim();
     }
 
     /** Report installed version and supported SoundCloud extractors. */
     async diagnose(signal?: AbortSignal) {
         const version = await this.version(signal);
-        const names = await run(this.executable, [...this.prefix, ...isolated, '--list-extractors'], 15000, signal);
+        const names = await run(this.executable, [...this.prefix, ...this.flags, '--list-extractors'], 15000, signal);
         const available = new Set(names.toLowerCase().split(/\r?\n/));
         return { version: version.trim(), extractors: ['soundcloud:search', 'soundcloud']
             .filter(name => available.has(name)) };
@@ -280,7 +302,7 @@ export class YtDlp {
         target(url);
         const auth = !publicOnly && this.options.soundCloudCookies
             ? ['--cookies', this.options.soundCloudCookies] : ['--no-cookies'];
-        return [...this.prefix, ...isolated, ...auth, '--socket-timeout', '10', '--retries', '2', '--extractor-retries', '1',
+        return [...this.prefix, ...this.flags, ...auth, '--socket-timeout', '10', '--retries', '2', '--extractor-retries', '1',
             '--no-playlist', '--use-extractors', '^soundcloud$'];
     }
 

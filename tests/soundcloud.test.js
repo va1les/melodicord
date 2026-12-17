@@ -405,3 +405,24 @@ test('empty JSON stays empty, malformed schemas fail and transient server errors
     assert.equal((await cloud.search('fallback'))[0].id, '12345');
     assert.deepEqual(calls.slice(-3), ['/search/tracks', '/search/sounds', '/gonegoose/obviously']);
 });
+
+test('one download shares a resolve snapshot across routes but rechecks expired publisher grants', async t => {
+    let now = 1000;
+    t.mock.method(Date, 'now', () => now);
+    const { cloud, calls } = apiFixture((path, params) => {
+        assert.equal(path, '/resolve');
+        assert.equal(params.get('url'), url);
+        return Response.json({ ...publication, streamable: true, description: now < 61000 ? publication.description : '' });
+    });
+    const signal = new AbortController().signal;
+    const track = new Track({ id: '12345', from: 'soundcloud', title: 'Song', url,
+        downloadAllowed: true, playbackAvailable: true, milliseconds: 290572 });
+    const [native, publisher, stream] = cloud.loaders(track);
+    assert.equal(await native.resolve(signal), undefined);
+    const file = await publisher.resolve(signal);
+    assert.equal((await stream.resolve(signal)).id, track.id);
+    assert.equal(calls.filter(path => path === '/resolve').length, 1);
+    now += 60001;
+    await assert.rejects(file.open(signal), /no longer authorized/);
+    assert.equal(calls.filter(path => path === '/resolve').length, 2);
+});

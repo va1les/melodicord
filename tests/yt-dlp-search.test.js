@@ -45,32 +45,39 @@ test('yt-dlp file mode selects only official downloads, enforces identity and re
     const yt = new YtDlp();
     const url = 'https://soundcloud.com/artist/song';
     const signal = new AbortController().signal;
-    const formats = [{ format_id: 'preview' }, { format_id: 'hls_aac_160k' }, { format_id: 'restricted', has_drm: true }];
+    const selected = { id: '123', duration: 123, format_id: 'download', ext: 'flac' };
+    let available = false;
     const spawn = t.mock.method(processModule, 'spawn', (_, args, options) => {
         const child = fakeProcess();
         assert.equal(options.shell, false);
         assert.deepEqual(args.slice(-2), ['--', url]);
         queueMicrotask(() => {
-            if (args.includes('--simulate')) {
-                child.stdout.end(JSON.stringify({ id: '123', formats }));
-                child.emit('close', 0);
-            } else {
-                assert.equal(args[args.indexOf('-f') + 1], 'download');
-                assert.equal(args[args.indexOf('-o') + 1], '-');
-                child.stdout.end('partial');
-                child.stderr.write('HTTP Error 403: secret');
-                child.emit('close', 1);
-            }
+            assert.ok(!args.includes('--simulate'));
+            assert.ok(args.some(arg => arg.startsWith('before_dl:melodicord:')));
+            assert.equal(args[args.indexOf('-f') + 1], 'download');
+            assert.equal(args[args.indexOf('-o') + 1], '-');
+            if (available) child.stderr.write('melodicord:' + JSON.stringify(selected) + '\n');
+            child.stdout.end('partial');
+            child.stderr.write(available ? 'HTTP Error 403: secret' : 'ERROR: Requested format is not available');
+            child.emit('close', 1);
         });
         return child;
     });
     await assert.rejects(yt.inspect('https://localhost/a/b'), /Unsupported/);
     await assert.rejects(yt.openDownload(url, '123', signal), /No authorized/);
-    formats.push({ format_id: 'download', ext: 'flac' });
+    available = true;
     await assert.rejects(yt.openDownload(url, '234', signal), /ID changed/);
+    selected.has_drm = true;
+    await assert.rejects(yt.openDownload(url, '123', signal), { code: 'DRM_PROTECTED' });
+    delete selected.has_drm;
+    selected.is_preview = true;
+    await assert.rejects(yt.openDownload(url, '123', signal), /No authorized/);
+    delete selected.is_preview;
+    await assert.rejects(yt.openDownload(url, '123', signal, undefined, 456000), /duration/);
+    const before = spawn.mock.callCount();
     const stream = await yt.openDownload(url, '123', signal);
     await assert.rejects(stream.toArray(), { code: 'ACCESS_DENIED', retryable: false, message: 'yt-dlp HTTP 403' });
-    assert.equal(spawn.mock.callCount(), 4);
+    assert.equal(spawn.mock.callCount(), before + 1);
 });
 
 test('one SoundCloud process verifies the selected stream before returning any audio', async t => {

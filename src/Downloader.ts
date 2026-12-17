@@ -28,7 +28,7 @@ export interface DownloadOptions {
     fallback?: boolean;
     onDebug?: (attempt: DownloadAttempt) => void;
     onTransfer?: (bytes: number) => void;
-    preview?: boolean;
+    preview?: boolean | 'temporary';
     onPreview?: (preview: AudioPreview) => void | Promise<void>;
     bitrate?: number;
     maxBytes?: number;
@@ -110,6 +110,21 @@ export class Downloader {
 
     constructor(directory = join(tmpdir(), 'melodicord')) {
         this.downloadDir = resolve(directory);
+    }
+
+    async exportPreview(clip: AudioPreview, track: Track, output: string, signal: AbortSignal): Promise<AudioPreview> {
+        signal.throwIfAborted();
+        const directory = resolve(output);
+        const base = join(directory, outputName(track) + ' (preview)');
+        const temporary = join(directory, '.' + randomUUID() + '.part');
+        await mkdir(directory, { recursive: true });
+        try {
+            await copyFile(clip.path, temporary);
+            const path = await saveExport(temporary, clip.path, base, '.mp3', 'unique', signal);
+            return { ...clip, path };
+        } finally {
+            await rm(temporary, { force: true });
+        }
     }
 
     exportMP3(file: AudioFile, track: Track, metadata: Metadata, options: DownloadOptions, signal: AbortSignal) {

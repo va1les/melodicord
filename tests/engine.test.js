@@ -100,7 +100,7 @@ test('aborting export during transfer removes the partial file', async t => {
     assert.deepEqual(await readdir(dir), []);
 });
 
-test('preview plays before a single transfer finishes and is released on export', { timeout: 15000 }, async t => {
+test('a named preview is ready before the transfer ends and survives cleanup', { timeout: 15000 }, async t => {
     const dir = await mkdtemp(join(tmpdir(), 'melodicord-preview-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
     const cache = join(dir, 'cache');
@@ -122,12 +122,18 @@ test('preview plays before a single transfer finishes and is released on export'
     const [selected, clip] = await ready;
     assert.equal(selected, track);
     assert.equal(clip.path, notified);
+    assert.equal(clip.path, join(dir, 'Preview (preview).mp3'));
     assert.ok(Math.abs(clip.milliseconds - 30000) < 100);
     assert.equal((await validateAudio(clip.path, 30000, signal)).codec, 'mp3');
     stream.end(bytes.subarray(-441000));
     const saved = await pending;
+    assert.deepEqual(saved.preview, clip);
+    assert.equal((await validateAudio(saved.preview.path, 30000, signal)).codec, 'mp3');
     assert.equal(opens, 1);
     assert.ok(bytes.equals(await readFile(saved.path)));
+    const copy = await music.downloader.exportPreview(clip, track, dir, signal);
+    assert.equal(copy.path, join(dir, 'Preview (preview) (2).mp3'));
+    assert.deepEqual(await readFile(copy.path), await readFile(clip.path));
     assert.deepEqual(await readdir(cache), []);
 });
 

@@ -259,19 +259,11 @@ export class YtDlp {
 
     async openSoundCloudStream(url: string, id: string, milliseconds: number, signal: AbortSignal,
         report: (message: string) => void = () => {}) {
-        const info = await this.inspect(url, signal, true);
-        if (info.id !== id) throw new Error('SoundCloud recording ID changed.');
-        if (!info.duration || !Number.isSafeInteger(milliseconds) || milliseconds <= 0 ||
-            Math.abs(info.duration * 1000 - milliseconds) > Math.min(3000, Math.max(150, milliseconds * 0.02))) {
-            throw new AudioUnavailableError('SoundCloud stream duration does not match the recording.');
-        }
-        const streams = info.formats.filter(f => f.kind === 'stream' && /^(hls|http|progressive)_/i.test(f.id)
-            && ['m4a', 'aac', 'mp3', 'opus', 'ogg'].includes(f.ext))
-            .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
-        const best = streams[0];
-        if (!best) throw new AudioUnavailableError('No full public SoundCloud stream.');
-        report(streams.map(f => f.id).join(', ') + ' → ' + best.id);
-        return this.transfer(url, id, best.id, signal, true);
+        if (!Number.isSafeInteger(milliseconds) || milliseconds <= 0) throw new RangeError('Invalid track duration.');
+        const excluded = '(?i)preview|snipp|sample|excerpt';
+        const format = `ba[format_id~='(?i)^(hls|http|progressive)_'][ext~='^(m4a|aac|mp3|opus|ogg)$']`
+            + `[format_id!~='${excluded}'][format_note!~=?'${excluded}']`;
+        return this.transfer(url, id, format, signal, { milliseconds, report });
     }
 
     async openDownload(url: string, id: string, signal: AbortSignal,
@@ -284,12 +276,17 @@ export class YtDlp {
         return this.transfer(url, id, selected, signal);
     }
 
-    private transfer(url: string, id: string, format: string, signal: AbortSignal, publicOnly = false) {
-        const args = [...this.args(url, publicOnly), '-f', format, '--no-part', '--no-continue', '--no-simulate',
+    private async transfer(url: string, id: string, format: string, signal: AbortSignal,
+        streamCheck?: { milliseconds: number; report: (message: string) => void }) {
+        const args = [...this.args(url, !!streamCheck), '-f', format, '--no-part', '--no-continue', '--no-simulate',
             '--abort-on-unavailable-fragments', '--fragment-retries', '2',
             '--fixup', 'never', '--downloader', 'native', '-o', '-'];
         if (!/^\d+$/.test(id)) throw new Error('Invalid track ID.');
         args.push('--match-filters', 'id=' + id);
+        if (streamCheck) {
+            args.push('-S', 'abr,tbr', '--concurrent-fragments', '3', '--print',
+                'before_dl:melodicord:%(.{id,format_id,ext,duration,has_drm,is_preview,format_note})j');
+        }
         signal.throwIfAborted();
         const child = spawn(this.executable, [...args, '--', url], {
             shell: false, windowsHide: true, env: childEnvironment(), stdio: ['ignore', 'pipe', 'pipe']
@@ -304,6 +301,47 @@ export class YtDlp {
             if (child.exitCode === null && !child.killed) child.kill();
         };
         signal.addEventListener('abort', stop, { once: true });
+        if (streamCheck) {
+            // With -o -, yt-dlp prints the selected format to stderr before writing audio to stdout.
+            try {
+                const header = await new Promise<string>((resolve, reject) => {
+                    const timer = setTimeout(() => reject(new Error('SoundCloud stream verification timed out.')), 30000);
+                    const check = () => {
+                        const row = /^melodicord:(.+)\r?\n/m.exec(diagnostic);
+                        if (!row) return;
+                        clearTimeout(timer);
+                        child.stderr.off('data', check);
+                        resolve(row[1]!);
+                    };
+                    child.stderr.on('data', check);
+                    closed.then(code => {
+                        clearTimeout(timer);
+                        reject(signal.reason ?? spawnError ?? (code === 0
+                            ? new AudioUnavailableError('No matching full public SoundCloud stream.')
+                            : new Error('yt-dlp ' + failure(diagnostic))));
+                    });
+                });
+                signal.throwIfAborted();
+                const data = JSON.parse(header);
+                if (String(data.id) !== id) throw new Error('SoundCloud recording ID changed.');
+                const expected = streamCheck.milliseconds;
+                if (!Number.isFinite(data.duration) || data.duration <= 0 ||
+                    Math.abs(data.duration * 1000 - expected) > Math.min(3000, Math.max(150, expected * 0.02))) {
+                    throw new AudioUnavailableError('SoundCloud stream duration does not match the recording.');
+                }
+                const selected = text(data.format_id, 80);
+                if (!selected || !/^(hls|http|progressive)_[\w.-]+$/i.test(selected) ||
+                    !['m4a', 'aac', 'mp3', 'opus', 'ogg'].includes(data.ext) || data.has_drm || data.is_preview ||
+                    /preview|snipp|sample|excerpt/i.test(selected + ' ' + (data.format_note ?? ''))) {
+                    throw new AudioUnavailableError('No full public SoundCloud stream.');
+                }
+                streamCheck.report(selected);
+            } catch (error) {
+                child.stdout.destroy();
+                stop();
+                throw error;
+            }
+        }
         const stream = Readable.from((async function* () {
             try {
                 for await (const chunk of child.stdout) yield chunk;

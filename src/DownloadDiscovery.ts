@@ -1,3 +1,4 @@
+import { rm } from 'node:fs/promises';
 import type { AudioPreview, DownloadAttempt, DownloadOptions } from './Downloader';
 import { validateAudio } from './audio/FFmpeg';
 import type { Melodicord, MelodicordOptions } from './Melodicord';
@@ -108,6 +109,8 @@ export class DownloadDiscovery {
             }
             for (const loader of loaders) {
                 report(loader.name, 'checking', 'Resolving audio');
+                let preview: AudioPreview | undefined;
+                let publication: Promise<void> | undefined;
                 try {
                     const audio = await timed(deadline => loader.resolve(deadline,
                         message => report(loader.name, 'formats', message)), signal);
@@ -117,25 +120,31 @@ export class DownloadDiscovery {
                         throw new AudioUnavailableError('Resolved recording ID changed.');
                     }
                     const transfer = AbortSignal.any([signal, AbortSignal.timeout(options.transferTimeout ?? 60000)]);
-                    let previewReady = false;
-                    const notify = options.preview && 'open' in audio ? (clip: AudioPreview) => {
-                        previewReady = true;
-                        this.host.emit('previewReady', track, clip);
-                        return options.onPreview?.(clip);
+                    const notify = options.preview && 'open' in audio ? async (clip: AudioPreview) => {
+                        publication = (options.preview === 'temporary' ? Promise.resolve(clip)
+                            : this.host.downloader.exportPreview(clip, track, options.output, transfer))
+                            .then(saved => { preview = saved; });
+                        await publication;
+                        if (!preview || transfer.aborted) return;
+                        this.host.emit('previewReady', track, { ...preview });
+                        return options.onPreview?.({ ...preview });
                     } : undefined;
                     const file = await this.host.downloader.downloadTrack(audio, transfer, options.maxBytes, 'export',
                         options.onTransfer, notify);
                     try {
-                        if (notify && !previewReady) report('preview', 'failed', 'Cannot decode a preview from this stream.');
+                        if (publication) await publication.catch(error => report('preview', 'failed', describe(error)));
+                        else if (notify) report('preview', 'failed', 'Cannot decode a preview from this stream.');
                         const info = await validateAudio(file.filename, track.milliseconds ?? candidate.milliseconds, signal);
                         const source = { source: audio.source, id: audio.id, license: audio.license, url: audio.url };
                         report(loader.name, 'selected', [info.codec, info.milliseconds + ' ms'].join(' '));
-                        return { file, source, info, attempts };
+                        return { file, source, info, attempts, preview: options.preview === true ? preview : undefined };
                     } catch (error) {
                         await file.release();
                         throw error;
                     }
                 } catch (error) {
+                    await publication?.catch(() => {});
+                    if (preview && options.preview === true) await rm(preview.path, { force: true });
                     failed(loader.name, error);
                 }
             }

@@ -220,14 +220,14 @@ export class Melodicord extends EventEmitter<{
         }
         const deadline = AbortSignal.timeout(timeout);
         const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
-        const { file, source, info, attempts } = await this.discovery.obtain(track, options, signal);
+        const { file, source, info, attempts, preview } = await this.discovery.obtain(track, options, signal);
         try {
             track.audio = source;
             const selected = new Track(track);
             this.emit('audioReady', track, file.filename);
             reportProgress(options, 'downloaded');
             const result = await this.downloader.exportAudio(file, selected, this.metadata, options, signal, info);
-            return { ...result, attempts };
+            return { ...result, attempts, preview };
         } finally {
             await file.release();
         }

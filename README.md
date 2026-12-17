@@ -1,10 +1,10 @@
 # Melodicord
 
-SoundCloud search, playback, temporary previews and audio export for Node.js. Discord support is optional.
+SoundCloud search, playback, MP3 previews and audio export for Node.js. Discord support is optional.
 
 ## Run the demo
 
-Use Node.js 22.12 or newer, FFmpeg with ffprobe, and [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases). Add ffplay for preview playback. Install the tools on PATH or configure their paths in a local `.env` using [the example](.env.example). The demo also recognizes yt-dlp in `.cache/tools/`.
+Use Node.js 22.12 or newer, FFmpeg with ffprobe, and [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases). Install the tools on PATH or configure their paths in a local `.env` using [the example](.env.example). The demo also recognizes yt-dlp in `.cache/tools/`.
 
 ```sh
 npm ci
@@ -12,13 +12,12 @@ npm run diagnose
 npm run demo -- --preview --format=m4a
 ```
 
-On Windows use `npm.cmd` if PowerShell blocks npm.ps1. Enter an artist, song title, `artist - title` or a public SoundCloud track URL. Select the recording by number. Use 0 for another search or a blank query to quit. The demo saves to `./downloads` by default. Omit `--preview` for silent downloads. Use `--debug` for transfer details.
+On Windows use `npm.cmd` if PowerShell blocks npm.ps1. Enter an artist, song title, `artist - title` or a public SoundCloud track URL. Select the recording by number. Use 0 for another search or a blank query to quit. The demo saves to `./downloads` by default. Add `--preview` to save a separate MP3 alongside the full recording. The demo never starts a player. Use `--debug` for transfer details.
 
 ## Search and download
 
 ```js
 import { Melodicord } from 'melodicord';
-import { readFile } from 'node:fs/promises';
 
 const music = new Melodicord();
 const tracks = await music.search('Gone Goose', { limit: 8 });
@@ -32,21 +31,20 @@ const file = await music.download(track, {
     onConflict: 'unique',
     cover: true,
     preview: true,
-    async onPreview({ path, milliseconds }) {
-        const mp3 = await readFile(path);
-        console.log('Preview', milliseconds, mp3.length);
+    onPreview({ path, milliseconds }) {
+        console.log('Preview', milliseconds, path);
     }
 });
-console.log(file.path);
+console.log(file.path, file.preview?.path);
 ```
 
 SoundCloud is the only built-in online catalog. Plain text, `sc:` and `soundcloud:` use the same search. Up to eight results are fetched from public pages, with yt-dlp as a fallback if the search page provides no track links. Successful text searches are cached for 60 seconds per instance, up to 64 queries. Direct links and access checks always fetch fresh metadata. Pass `signal` to cancel search or download. Set `soundCloud: { executable: '/path/to/yt-dlp' }` to use a custom binary.
 
-### Temporary preview
+### Preview files
 
-`preview: true` sends the beginning of the incoming transfer to FFmpeg once. The result is a separate 128 kbps MP3 covering the first 30 seconds or the available duration of a shorter track. The engine emits `previewReady(track, { path, milliseconds })` and calls `onPreview` when the clip can be opened. Subscribe before starting the download. Use the callback for concurrent downloads so each handler belongs to one request.
+`preview: true` saves `Artist - Title (preview).mp3` in the output directory using the same transfer as the full recording. The 128 kbps MP3 covers the first 30 seconds or the available duration of a shorter track. If the name is taken, the preview gets a numeric suffix. The engine emits `previewReady(track, { path, milliseconds })` and calls `onPreview` as soon as the clip can be opened. The download result includes `file.preview` when a preview was saved.
 
-Read the file immediately or return a promise from `onPreview` while playing or sending it. A successful export releases the temporary file once both the transfer and the callback are finished. An async callback does not delay delivery of the full file. Cancellation or a failed transfer can invalidate the clip. Handle errors from your own playback or upload in the callback.
+Use `preview: 'temporary'` for a disposable clip. Read it immediately or return a promise from `onPreview` while using it. A successful export releases the temporary file once both the transfer and the callback are finished. An async callback does not delay delivery of the full file. Cancellation or a failed transfer can invalidate the clip. Handle errors from your own upload in the callback.
 
 Preview generation is optional and disabled by default. Timing depends on the transfer and container. A short or fast transfer can finish before the clip is ready. Some formats need the whole file to decode, so a preview may be unavailable. Local files skip preview generation. The full file is validated separately. See [SoundCloud download details](docs/soundcloud.md) for access and format checks.
 

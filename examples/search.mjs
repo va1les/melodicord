@@ -1,5 +1,5 @@
 import { stat } from 'node:fs/promises';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { AudioUnavailableError, Melodicord } from 'melodicord';
@@ -85,26 +85,9 @@ function trackLabel(track) {
         track.album || '—', track.duration || '—'].map(safe).join(' | ');
 }
 
-let playback;
-function playPreview({ path, milliseconds }, signal) {
-    playback?.abort();
-    playback = new AbortController();
-    const stop = AbortSignal.any([signal, playback.signal]);
-    console.log('Превью —', Math.round(milliseconds / 1000), 'с.', path);
-    return new Promise(done => {
-        const player = spawn(env.MELODICORD_FFPLAY || 'ffplay',
-            ['-nodisp', '-autoexit', '-loglevel', 'error', '-i', path], { windowsHide: true, stdio: 'ignore', signal: stop });
-        player.once('error', () => {});
-        player.once('close', code => {
-            if (code !== 0 && !stop.aborted) console.warn('Не удалось воспроизвести превью. Проверьте ffplay.');
-            done();
-        });
-    });
-}
-
 console.log('SoundCloud • формат', safe(format), '• превью', preview ? 'включено' : 'выключено');
 console.log('Введите исполнителя, название или ссылку на трек. Пустая строка завершает работу.');
-console.log('Пример — newlightchild - roman. Для прослушивания начала запустите npm run demo -- --preview.');
+console.log('Пример — newlightchild - roman. Чтобы сохранить файл с началом трека, запустите npm run demo -- --preview.');
 
 let active;
 consoleInput.on('SIGINT', () => {
@@ -130,15 +113,18 @@ try {
             const index = Number(await ask('Номер записи (0 — новый поиск) > ')) - 1;
             const track = tracks[index];
             if (!track) continue;
-            playback?.abort();
             if (track.license) console.log('Лицензия —', safe(track.license));
             console.log('Загружаю запись…');
             let received = 0;
             const { signal } = active;
+            const started = performance.now();
             const settings = {
                 output: env.MELODICORD_OUTPUT || './downloads', format, metadata: format !== 'original', cover: format !== 'original',
                 signal, onConflict: 'unique', preview,
-                onPreview: clip => playPreview(clip, signal),
+                onPreview({ path, milliseconds }) {
+                    console.log('Превью', Math.round(milliseconds / 1000), 'с. сохранено за',
+                        ((performance.now() - started) / 1000).toFixed(2), 'с. —', safe(path));
+                },
                 onDebug({ provider, loader, status, message }) {
                     if (status === 'checking') received = 0;
                     const prefix = '[' + safe(provider) + '/' + safe(loader) + '] ';
@@ -173,6 +159,5 @@ try {
         }
     }
 } finally {
-    playback?.abort();
     consoleInput.close();
 }

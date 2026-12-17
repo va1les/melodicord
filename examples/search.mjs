@@ -136,7 +136,9 @@ try {
             if (!tracks.length) continue;
             tracks.forEach((track, i) => {
                 const state = track.downloadAllowed ? 'publisher file' : track.downloadAccess === 'platform-button'
-                    ? 'original' : track.playbackAvailable ? 'stream' : 'audio unavailable';
+                    ? 'original' : track.streamStatus === 'protected' ? 'DRM protected'
+                    : track.streamStatus === 'preview' ? 'preview only' : track.streamStatus === 'unknown'
+                    ? 'unverified' : track.playbackAvailable ? 'stream' : 'audio unavailable';
                 console.log(i + 1, trackLabel(track), '|', state);
                 console.log('   ' + safe(track.url));
             });

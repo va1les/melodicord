@@ -96,7 +96,9 @@ export class ProviderRegistry {
             } catch (error) {
                 signal?.throwIfAborted();
                 const reason = failure('providers.request', error, name);
-                if (attempt >= (options?.retries ?? 0) || !/timeout|network|fetch failed|5\d\d/i.test(reason.message)) throw reason;
+                const transient = reason.code === 'TIMEOUT' || reason.code === 'NETWORK_ERROR' ||
+                    /timeout|network|fetch failed|5\d\d/i.test(reason.message);
+                if (attempt >= (options?.retries ?? 0) || reason.retryable === false || !transient) throw reason;
                 await delay(250 * 2 ** attempt, undefined, { signal });
             }
         }

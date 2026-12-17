@@ -9,7 +9,7 @@ export { Track, type TrackOptions, type TrackAuthor, type PlaylistInfo, type Cat
 export { Local } from './providers/Local';
 export { SoundCloud, type SoundCloudOptions } from './providers/SoundCloud';
 export { YtDlp, type YtDlpOptions, type YtDlpSearchOptions, type SoundCloudMetadata, type AudioFormat } from './providers/YtDlpSearch';
-export { AudioUnavailableError } from './providers/types';
+export { AudioUnavailableError, ProtectedStreamError } from './providers/types';
 export type { AudioLoader, AudioProvider, AudioPurpose, AudioSource, AudioStream, MetadataProvider, SearchOptions } from './providers/types';
 export * from './Cache';
 export { Files, type Conflict } from './Files';

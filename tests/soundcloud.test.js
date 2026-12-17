@@ -163,9 +163,14 @@ test('excludes private and restricted tracks, untrusted download hosts and unoff
         assert.equal(await cloud.resolve(new Track(row)),undefined);
     }
     for(const override of [{public:false},{policy:'BLOCK'},{has_drm:true},{policy:'SNIP'}]) {
-        data={...publication,...override};
+        data={...publication,description:'',...override};
         assert.deepEqual(await cloud.search(url),[]);
     }
+    data={...publication,has_drm:true,streamable:true};
+    const [independent]=await cloud.search(url);
+    assert.equal(independent.downloadAccess,'publisher-file');
+    assert.equal(cloud.loaders(new Track(independent)).some(loader=>loader.name==='yt-dlp/stream'),false);
+    assert.ok(await cloud.resolve(new Track(independent)));
     data={...publication,license:'all-rights-reserved',downloadable:true,has_downloads_left:true};
     const [native]=await cloud.search(url);
     assert.equal(native.downloadAccess,'platform-button');
@@ -184,4 +189,131 @@ test('rechecks permission at open and rejects a link returning invalid audio', a
     assert.equal(binary.mock.callCount(),0);
     data=publication;
     await assert.rejects(plan.open(new AbortController().signal),/did not return the advertised audio file/);
+});
+
+test('stream hints distinguish encrypted, mixed, partial and unknown formats without probing during search', async t => {
+    const row = { ...publication, description: '', streamable: true, license: 'all-rights-reserved' };
+    const locked = { format: { protocol: 'cbc-encrypted-hls' } };
+    const clear = { format: { protocol: 'hls' } };
+    let formats;
+    const music = new Melodicord({ soundCloud: { fetch: async () => html({ ...row, media: { transcodings: formats } }) } });
+    t.after(() => music.dispose());
+    const cloud = music.soundCloud;
+    const inspect = t.mock.method(cloud.ytDlp, 'inspect', assert.fail);
+    const open = t.mock.method(cloud.ytDlp, 'openSoundCloudStream', assert.fail);
+    for (const [items, status, access] of [
+        [undefined, 'unknown', undefined], [[], 'unknown', undefined], [[locked, {}], 'unknown', undefined],
+        [[clear], 'candidate', 'public-stream'], [[locked, clear], 'candidate', 'public-stream'],
+        [[{ ...clear, snipped: true }], 'preview', 'unavailable'],
+        [[locked, { ...clear, snipped: true }], 'protected', 'unavailable']
+    ]) {
+        formats = items;
+        const track = await music.details(url);
+        assert.equal(track.streamStatus, status);
+        assert.equal(track.downloadAccess, access);
+        assert.equal(track.playbackAvailable, true);
+        if (status === 'protected') {
+            assert.deepEqual(cloud.loaders(track), []);
+            await assert.rejects(music.download(track, { retries: 2, fallback: false }), { code: 'DRM_PROTECTED', retryable: false });
+            await assert.rejects(music.resolveAudio(track), { code: 'DRM_PROTECTED' });
+        }
+    }
+    const stale = new Track({ id: String(row.id), from: 'soundcloud', title: 'Old', url,
+        downloadAccess: 'public-stream', playbackAvailable: true, milliseconds: row.duration });
+    await assert.rejects(music.download(stale, { fallback: false }), { code: 'DRM_PROTECTED' });
+    assert.equal(inspect.mock.callCount() + open.mock.callCount(), 0);
+});
+
+test('ordered pool reuses canonical metadata, refills slots and retries only missing pages after partial failure', async t => {
+    const pages = [1, 2, 2, 3, 4].map(id => '<h2><a href="/group/song' + id + '"></a></h2>').join('');
+    const calls = [];
+    let release, active = 0, peak = 0, fail = true;
+    const first = new Promise(resolve => { release = resolve; });
+    const music = new Melodicord({ soundCloud: { concurrency: 2, fetch: async path => {
+        if (path.includes('/search/')) return new Response(pages);
+        const id = Number(path.at(-1));
+        calls.push(id);
+        peak = Math.max(peak, ++active);
+        if (id === 1) await first;
+        if (id === 3) release();
+        active--;
+        if (id === 2 && fail) return new Response('', { status: 503 });
+        return html({ ...publication, id, title: 'Song ' + id, permalink_url: path });
+    } } });
+    t.after(() => music.dispose());
+    const rows = await music.search('group', { signal: AbortSignal.timeout(2000) });
+    assert.deepEqual(rows.map(t => t.id), ['1', '3', '4']);
+    assert.equal(peak, 2);
+    assert.deepEqual(calls, [1, 2, 3, 4]);
+    fail = false;
+    assert.deepEqual((await music.search('group')).map(t => t.id), ['1', '2', '3', '4']);
+    assert.equal((await music.search('Gone Goose - Song 1', { limit: 1 }))[0].id, '1');
+    assert.deepEqual(calls, [1, 2, 3, 4, 2]);
+});
+
+test('identical search subscribers cancel independently and rate limits stop queued requests', async t => {
+    const controller = new AbortController();
+    const gate = Promise.withResolvers();
+    const called = Promise.withResolvers();
+    let calls = 0;
+    const music = new Melodicord({ soundCloud: { concurrency: 1, fetch: async (path, { signal }) => {
+        calls++;
+        if (path.includes('/search/')) {
+            called.resolve();
+            await gate.promise;
+            signal.throwIfAborted();
+            return new Response('<h2><a href="/gonegoose/obviously"></a></h2><h2><a href="/group/two"></a></h2>');
+        }
+        if (path === url) return html(publication);
+        return new Response('', { status: 429, headers: { 'Retry-After': '10' } });
+    } } });
+    t.after(() => music.dispose());
+    const one = music.search('song', { signal: controller.signal });
+    const two = music.search('song');
+    await called.promise;
+    controller.abort();
+    await assert.rejects(one, { name: 'AbortError' });
+    gate.resolve();
+    assert.equal((await two)[0].id, '12345');
+    await assert.rejects(music.search('song'), { code: 'RATE_LIMIT' });
+    assert.equal(calls, 3);
+});
+
+test('cancelling the last reader releases the pool and a new caller can retry the same page', async t => {
+    const started = Promise.withResolvers();
+    const stopped = Promise.withResolvers();
+    let startedOnce = false;
+    const music = new Melodicord({ soundCloud: { concurrency: 1, fetch: async (path, { signal }) => {
+        if (path.includes('/search/')) return new Response('<h2><a href="/gonegoose/obviously"></a></h2>');
+        if (startedOnce) return html(publication);
+        startedOnce = true;
+        started.resolve();
+        return new Promise((_, reject) => signal.addEventListener('abort', () => {
+            stopped.resolve();
+            reject(signal.reason);
+        }, { once: true }));
+    } } });
+    t.after(() => music.dispose());
+    const controller = new AbortController();
+    const pending = music.search('song', { signal: controller.signal });
+    await started.promise;
+    controller.abort();
+    await assert.rejects(pending, { name: 'AbortError' });
+    await stopped.promise;
+    assert.equal((await music.search('song'))[0].id, '12345');
+});
+
+test('retrying a transient alternative does not reopen a protected route', async t => {
+    const { ProtectedStreamError, ProviderError } = require('melodicord');
+    const protectedRoute = t.mock.fn(async () => { throw new ProtectedStreamError(); });
+    const retry = t.mock.fn(async () => { throw new ProviderError('TIMEOUT', 'test', 'Timed out.', { retryable: true }); });
+    const music = new Melodicord({ audioProviders: [{ name: 'soundcloud', loaders: () => [
+        { name: 'stream', resolve: protectedRoute }, { name: 'other', resolve: retry }
+    ] }] });
+    t.after(() => music.dispose());
+    const track = new Track({ id: '1', from: 'soundcloud', title: 'Example' });
+    await assert.rejects(music.download(track, { retries: 1 }), error =>
+        error.code === 'DOWNLOAD_FAILED' && error.errors[0].code === 'DRM_PROTECTED' && error.errors[1].code === 'TIMEOUT');
+    assert.equal(protectedRoute.mock.callCount(), 1);
+    assert.equal(retry.mock.callCount(), 2);
 });

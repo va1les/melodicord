@@ -11,6 +11,31 @@ On Windows PowerShell use `npm.cmd` if the execution policy blocks `npm.ps1`. Th
 
 ## SoundCloud
 
+`playbackAvailable` reflects the platform's player flag. Use `streamStatus` for the stream route. A `candidate` has a recognized full format. An `unknown` status defers verification until selection. An all-protected or preview-only list has status `protected` or `preview`. A disabled stream is `unavailable`. Mixed lists keep eligible formats. A separate publisher file or enabled original can still be available. Neither the license name nor missing format metadata establishes DRM.
+
+The adapter treats the SoundCloud-specific `cbc-` and `ctr-` protocol prefixes as protected, following [yt-dlp's SoundCloud extractor](https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/extractor/soundcloud.py). The extractor can still reject a candidate at selection time. Fresh access checks bypass the search cache. If a previously saved record reports a stream and the latest page shows protection, the SDK rejects it before opening media.
+
+When an application owns the retry loop, disable SDK retries to avoid multiplying attempts. This example checks the structured error in the application's catch block **before** its retry delay.
+
+```js
+async function save(music, track, signal, onPreview) {
+    for (let attempt = 1; ; attempt++) {
+        try {
+            return await music.download(track, {
+                format: 'mp3', fallback: false, cover: true, preview: 'temporary',
+                retries: 0, onPreview, signal
+            });
+        } catch (error) {
+            if (signal.aborted || error?.code === 'DRM_PROTECTED' || error?.retryable === false ||
+                error?.code === 'RATE_LIMIT' || attempt >= 2) throw error;
+            await new Promise(resolve => setTimeout(resolve, 500));
+        }
+    }
+}
+```
+
+The SDK emits the same error through `download:error`. `retryable: false` stops automatic retries for this operation. An absent flag leaves the existing retry policy in effect. A mixed failure can expose `DOWNLOAD_FAILED` with individual causes in `errors`. A temporary alternative can be retried without reopening an already rejected stream. The SDK cannot stop an application from calling `download` again.
+
 Try `sc: newlightchild`, `sc: newlightchild - roman`, `sc: newlightchild - SIGNAL`, `soundcloud: newlightchild - Let Me Know` or a public permalink. Check the URL before selecting one of several uploads. The console shows the available audio route for each result.
 
 1. The SoundCloud provider rechecks the public permalink and recording ID. It distinguishes the original download, previews, protected formats and playback streams. An entry such as `hls_aac_160k` indicates a playback format. Its bitrate says nothing about export permission.

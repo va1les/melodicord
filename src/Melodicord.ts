@@ -362,6 +362,7 @@ export class Melodicord extends EventEmitter<MusicEvents> {
         ])).digest('hex');
         const shared = !options.signal && !settings.onTransfer && !settings.onPreview && !settings.onProgress &&
             settings.onConflict !== 'unique' && this.config.storage.strategy === 'permanent';
+        const blocked = new Map<string, MelodicordError>();
         try {
             return await this.queue.add(abort => tools.run(this.config.tools, async () => {
                 const track = typeof input === 'string' ? await this.details(input, { signal: abort }) : input;
@@ -388,7 +389,7 @@ export class Melodicord extends EventEmitter<MusicEvents> {
                 const saved = await this.save(track, { ...settings, signal: abort, onTransfer: bytes => {
                     this.emit('download:progress', track, bytes);
                     settings.onTransfer?.(bytes);
-                } });
+                } }, blocked);
                 const paths = saved.preview ? [saved.preview.path, saved.path] : [saved.path];
                 const release = await this.storage.manage(paths, settings.output);
                 if (reuse) {
@@ -411,7 +412,7 @@ export class Melodicord extends EventEmitter<MusicEvents> {
         }
     }
 
-    private async save(track: Track, options: DownloadOptions) {
+    private async save(track: Track, options: DownloadOptions, blocked: Map<string, MelodicordError>) {
         const { timeout = 120000, bitrate = 192, format = 'mp3' } = options;
         if (!formats.includes(format)) throw new ValidationError('INVALID_FORMAT', 'download', 'Unsupported audio format.');
         if (!options.output) throw new Error('An output directory is required.');
@@ -430,7 +431,7 @@ export class Melodicord extends EventEmitter<MusicEvents> {
         }
         const deadline = AbortSignal.timeout(timeout);
         const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
-        const { file, source, info, attempts, preview } = await this.discovery.obtain(track, options, signal);
+        const { file, source, info, attempts, preview } = await this.discovery.obtain(track, options, signal, blocked);
         try {
             track.audio = source;
             const selected = new Track(track);

@@ -1,19 +1,25 @@
 import { rm } from 'node:fs/promises';
-import { redact } from './Runtime';
+import { MelodicordError, redact } from './Runtime';
 import type { AudioPreview, DownloadAttempt, DownloadOptions } from './Downloader';
 import { validateAudio } from './audio/FFmpeg';
 import type { Melodicord, MelodicordOptions } from './Melodicord';
 import { Track } from './Track';
 import { Matcher } from './Matcher';
-import { AudioUnavailableError, type AudioLoader, type AudioProvider, type MetadataProvider, type SearchOptions } from './providers/types';
+import { AudioUnavailableError, ProtectedStreamError, type AudioLoader, type AudioProvider, type MetadataProvider, type SearchOptions } from './providers/types';
 
 export class DownloadError extends AggregateError {
-    readonly code = 'DOWNLOAD_FAILED';
+    readonly code: 'DOWNLOAD_FAILED' | 'DRM_PROTECTED';
+    readonly retryable?: boolean;
     readonly operation = 'download';
     constructor(errors: unknown[], readonly attempts: DownloadAttempt[]) {
         super(errors, 'No full recording available. ' + attempts.filter(a => a.status === 'failed')
             .map(a => a.provider + '/' + a.loader + ' — ' + a.message).join(' | '), { cause: errors.at(-1) });
         this.name = 'DownloadError';
+        const permanent = errors.some(error => error instanceof MelodicordError && error.retryable === false) &&
+            errors.every(error => error instanceof AudioUnavailableError ||
+                (error instanceof MelodicordError && error.retryable === false));
+        this.retryable = permanent ? false : undefined;
+        this.code = permanent && errors.some(error => error instanceof ProtectedStreamError) ? 'DRM_PROTECTED' : 'DOWNLOAD_FAILED';
     }
 }
 
@@ -66,7 +72,7 @@ export class DownloadDiscovery {
         return match;
     }
 
-    async obtain(track: Track, options: DownloadOptions, signal: AbortSignal) {
+    async obtain(track: Track, options: DownloadOptions, signal: AbortSignal, blocked: Map<string, MelodicordError>) {
         const attempts: DownloadAttempt[] = [];
         const errors: unknown[] = [];
         const providers = this.host.audioProviders;
@@ -104,12 +110,20 @@ export class DownloadDiscovery {
                 loaders = provider.loaders?.(candidate, options.bitrate ? 'original' : options.format) ?? [
                     { name: name === 'local' ? 'file' : 'provider', resolve: deadline => provider.resolve(candidate, deadline, 'export') }
                 ];
+                if (!loaders.length && candidate.streamStatus === 'protected') throw new ProtectedStreamError();
                 if (!loaders.length) throw new AudioUnavailableError('No eligible loader.');
             } catch (error) {
                 failed('provider', error);
                 continue;
             }
             for (const loader of loaders) {
+                const key = JSON.stringify([order.indexOf(provider), name, candidate.id, candidate.url, loader.name]);
+                const prior = blocked.get(key);
+                if (prior) {
+                    errors.push(prior);
+                    report(loader.name, 'failed', describe(prior));
+                    continue;
+                }
                 report(loader.name, 'checking', 'Resolving audio');
                 let preview: AudioPreview | undefined;
                 let publication: Promise<void> | undefined;
@@ -148,6 +162,7 @@ export class DownloadDiscovery {
                 } catch (error) {
                     await publication;
                     if (preview && options.preview === true) await rm(preview.path, { force: true });
+                    if (error instanceof MelodicordError && error.retryable === false) blocked.set(key, error);
                     failed(loader.name, error);
                 }
             }

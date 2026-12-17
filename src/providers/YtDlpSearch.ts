@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
-import { AudioUnavailableError } from './types';
+import { AudioUnavailableError, ProtectedStreamError } from './types';
+import { ProviderError } from '../Runtime';
 
 export interface SoundCloudMetadata {
     id: string;
@@ -100,7 +101,7 @@ function run(executable: string, args: string[], timeoutMs: number, signal?: Abo
             child.kill();
         };
         const onAbort = () => stop(signal?.reason ?? new Error('yt-dlp cancelled.'));
-        const timer = setTimeout(() => stop(new Error('yt-dlp timed out.')), timeoutMs);
+        const timer = setTimeout(() => stop(failure('timed out')), timeoutMs);
         signal?.addEventListener('abort', onAbort, { once: true });
         child.stdout.on('data', (chunk: Buffer) => {
             if (finished) return;
@@ -123,9 +124,7 @@ function run(executable: string, args: string[], timeoutMs: number, signal?: Abo
             if (finished) return;
             if (code !== 0) {
                 const stderr = Buffer.concat(diagnostics).toString('utf8');
-                const status = /\bHTTP Error (401|403|404|429|5\d\d)\b/i.exec(stderr)?.[1];
-                done(new Error(status && args.includes('--flat-playlist') ? 'SoundCloud metadata HTTP ' + status
-                    : 'yt-dlp ' + failure(stderr)));
+                done(failure(stderr, args.includes('--flat-playlist')));
                 return;
             }
             done(undefined, Buffer.concat(chunks).toString('utf8'));
@@ -193,16 +192,28 @@ function target(input: string) {
     }
 }
 
-function failure(stderr: string) {
-    const status = /HTTP Error (\d{3})/i.exec(stderr)?.[1];
-    if (status) return 'HTTP ' + status;
-    if (/DRM/i.test(stderr)) return 'DRM protected';
-    if (/timed out|timeout/i.test(stderr)) return 'network timeout';
-    if (/certificate|SSL/i.test(stderr)) return 'TLS verification failed';
-    if (/login|sign in|registered users/i.test(stderr)) return 'authorization required';
-    if (/requested format|no video formats/i.test(stderr)) return 'requested format unavailable';
-    if (/resolve|network|connection|name resolution/i.test(stderr)) return 'network error';
-    return 'extraction failed';
+function failure(stderr: string, search = false) {
+    const lines = stderr.split(/[\r\n]+/).filter(line => !/^\s*(WARNING:|melodicord:)/i.test(line));
+    const final = lines.findLast(line => /^\s*ERROR:/i.test(line)) ?? lines.join(' ');
+    const status = /HTTP (?:Error )?(\d{3})\b/i.exec(final)?.[1];
+    const error = (code: string, message: string, retryable?: boolean) =>
+        new ProviderError(code, 'yt-dlp', (search ? 'SoundCloud metadata ' : 'yt-dlp ') + message,
+            { provider: 'soundcloud', retryable });
+    if (status) {
+        const message = 'HTTP ' + status;
+        if (status === '429') return error('RATE_LIMIT', message, true);
+        if (status === '401' || status === '403') return error('ACCESS_DENIED', message, false);
+        if (status === '404' || status === '410') return error('TRACK_NOT_FOUND', message, false);
+        if (status === '408' || status === '504') return error('TIMEOUT', message, true);
+        return error('NETWORK_ERROR', message, status.startsWith('5'));
+    }
+    if (/timed out|timeout/i.test(final)) return error('TIMEOUT', 'network timed out', true);
+    if (/certificate|SSL/i.test(final)) return error('TLS_ERROR', 'TLS verification failed', false);
+    if (/login|sign in|registered users|authentication required/i.test(final)) return error('ACCESS_DENIED', 'authorization required', false);
+    if (/requested format|no (?:video|audio) formats/i.test(final)) return error('FORMAT_UNAVAILABLE', 'requested format unavailable', false);
+    if (/resolve|network|connection|name resolution/i.test(final)) return error('NETWORK_ERROR', 'network error', true);
+    if (/\bDRM[- ]protected\b|protected (?:by|with) DRM/i.test(final)) return new ProtectedStreamError();
+    return error('EXTRACTION_FAILED', 'extraction failed');
 }
 
 export class YtDlp {
@@ -296,6 +307,7 @@ export class YtDlp {
         if (info.id !== id) throw new Error('yt-dlp recording ID changed.');
         report(info.formats.map(f => f.id + ' ' + f.ext + ' (' + f.kind + ')').join(', ') || 'No formats.');
         const selected = info.formats.find(f => f.kind === 'original')?.id;
+        if (info.formats.length && info.formats.every(f => f.kind === 'protected')) throw new ProtectedStreamError();
         if (!selected) throw new AudioUnavailableError('No authorized download exposed by yt-dlp.');
         return this.transfer(url, id, selected, signal);
     }
@@ -329,7 +341,7 @@ export class YtDlp {
             // With -o -, yt-dlp prints the selected format to stderr before writing audio to stdout.
             try {
                 const header = await new Promise<string>((resolve, reject) => {
-                    const timer = setTimeout(() => reject(new Error('SoundCloud stream verification timed out.')), 30000);
+                    const timer = setTimeout(() => reject(failure('timed out')), 30000);
                     const check = () => {
                         const row = /^melodicord:(.+)\r?\n/m.exec(diagnostic);
                         if (!row) return;
@@ -342,12 +354,13 @@ export class YtDlp {
                         clearTimeout(timer);
                         reject(signal.reason ?? spawnError ?? (code === 0
                             ? new AudioUnavailableError('No matching full public SoundCloud stream.')
-                            : new Error('yt-dlp ' + failure(diagnostic))));
+                            : failure(diagnostic)));
                     });
                 });
                 signal.throwIfAborted();
                 const data = JSON.parse(header);
                 if (String(data.id) !== id) throw new Error('SoundCloud recording ID changed.');
+                if (data.has_drm === true) throw new ProtectedStreamError();
                 const expected = streamCheck.milliseconds;
                 if (!Number.isFinite(data.duration) || data.duration <= 0 ||
                     Math.abs(data.duration * 1000 - expected) > Math.min(3000, Math.max(150, expected * 0.02))) {
@@ -372,7 +385,7 @@ export class YtDlp {
                 const code = await closed;
                 signal.throwIfAborted();
                 if (spawnError) throw spawnError;
-                if (code !== 0) throw new Error('yt-dlp ' + failure(diagnostic));
+                if (code !== 0) throw failure(diagnostic);
             } finally {
                 stop();
             }

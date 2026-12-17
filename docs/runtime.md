@@ -37,6 +37,9 @@ SDK failures expose `code`, `operation` and applicable details such as `paramete
 | UNKNOWN_OPTION, INVALID_CONFIG, INVALID_PARAMETER | Fix the option or numeric bounds. |
 | PROVIDER_UNAVAILABLE, UNSUPPORTED | Configure an adapter with the required method. |
 | RATE_LIMIT, NETWORK_ERROR, TIMEOUT | Check connectivity and retry only when the provider allows it. |
+| DRM_PROTECTED | The full stream is protected. Stop retrying this operation. |
+| FORMAT_UNAVAILABLE, ACCESS_DENIED, TLS_ERROR | Check the available formats, authorization or certificate configuration before retrying. |
+| EXTRACTION_FAILED | The extractor failed without a recognized terminal diagnostic. Check the extractor version and provider status. |
 | TRACK_NOT_FOUND, AUDIO_UNAVAILABLE | Select another recording or check availability. |
 | DOWNLOAD_FAILED | Inspect DownloadError.attempts and errors. |
 | INVALID_AUDIO_RANGE, INVALID_FORMAT, AUDIO_FAILED | Check the interval, encoder and input file. |

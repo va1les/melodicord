@@ -72,6 +72,7 @@ export interface TrackOptions {
     version?: string;
     license?: string;
     playbackAvailable?: boolean;
+    streamStatus?: 'candidate' | 'unknown' | 'protected' | 'preview' | 'unavailable';
     downloadAllowed?: boolean;
     downloadFormat?: string;
     downloadAccess?: 'publisher-file' | 'platform-button' | 'public-stream' | 'unavailable';
@@ -121,6 +122,7 @@ export class Track implements TrackOptions {
     readonly version?: string;
     readonly license?: string;
     readonly playbackAvailable?: boolean;
+    readonly streamStatus?: TrackOptions['streamStatus'];
     readonly downloadAllowed?: boolean;
     readonly downloadFormat?: string;
     readonly downloadAccess?: TrackOptions['downloadAccess'];
@@ -164,6 +166,7 @@ export class Track implements TrackOptions {
         this.version = options.version;
         this.license = options.license;
         this.playbackAvailable = options.playbackAvailable;
+        this.streamStatus = options.streamStatus;
         this.downloadAllowed = options.downloadAllowed;
         this.downloadFormat = options.downloadFormat;
         this.downloadAccess = options.downloadAccess;
@@ -210,7 +213,7 @@ export class Track implements TrackOptions {
             isrc: this.isrc, mbid: this.mbid, releaseMbid: this.releaseMbid, version: this.version,
             genres: this.genres, tags: this.tags, description: this.description, explicit: this.explicit,
             label: this.label, composers: this.composers, copyright: this.copyright, bpm: this.bpm,
-            license: this.license, stats: this.stats, playbackAvailable: this.playbackAvailable,
+            license: this.license, stats: this.stats, playbackAvailable: this.playbackAvailable, streamStatus: this.streamStatus,
             downloadAllowed: this.downloadAllowed, downloadAccess: this.downloadAccess,
             downloadFormat: this.downloadFormat, audioSource: this.audio?.source
         };

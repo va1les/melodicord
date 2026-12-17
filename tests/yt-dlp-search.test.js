@@ -43,7 +43,7 @@ test('yt-dlp file mode selects only official downloads, enforces identity and re
     formats.push({ format_id: 'download', ext: 'flac' });
     await assert.rejects(yt.openDownload(url, '234', signal), /ID changed/);
     const stream = await yt.openDownload(url, '123', signal);
-    await assert.rejects(stream.toArray(), /^Error: yt-dlp HTTP 403$/);
+    await assert.rejects(stream.toArray(), { code: 'ACCESS_DENIED', retryable: false, message: 'yt-dlp HTTP 403' });
     assert.equal(spawn.mock.callCount(), 4);
 });
 
@@ -163,5 +163,65 @@ test('yt-dlp SoundCloud runner surfaces HTTP status without echoing private comm
         });
         return child;
     });
-    await assert.rejects(searchSoundCloudMetadata('text'), /^Error: SoundCloud metadata HTTP 429$/);
+    await assert.rejects(searchSoundCloudMetadata('text'), { code: 'RATE_LIMIT', message: 'SoundCloud metadata HTTP 429' });
+});
+
+test('SoundCloud errors use the final diagnostic and preserve retry policy through download and events', async t => {
+    const { Melodicord, Track } = require('melodicord');
+    const { mkdtemp, readdir, rm } = require('node:fs/promises');
+    const { join } = require('node:path');
+    const dir = await mkdtemp(join(require('node:os').tmpdir(), 'melodicord-errors-'));
+    const url = 'https://soundcloud.com/gazan76446/67-six-seven';
+    const track = new Track({ from: 'soundcloud', id: '2263594325', title: '67', url,
+        playbackAvailable: true, downloadAccess: 'public-stream', milliseconds: 83296 });
+    const data = { id: 2263594325, public: true, streamable: true, permalink_url: url };
+    const music = new Melodicord({ downloadDir: dir, soundCloud: { fetch: async () =>
+        new Response('<script>window.__sc_hydration=' + JSON.stringify([{ hydratable: 'sound', data }]) + ';</script>') } });
+    t.after(async () => { await music.dispose(); await rm(dir, { recursive: true, force: true }); });
+    const fatal = 'ERROR: [soundcloud] 2263594325: This video is DRM protected';
+    let diagnostic = fatal;
+    let selected = false;
+    const spawn = t.mock.method(processModule, 'spawn', () => {
+        const child = fakeProcess();
+        queueMicrotask(() => {
+            child.stderr.write('WARNING: skipping a DRM protected format https://private.example/\n');
+            if (selected) child.stderr.write('melodicord:{"id":"2263594325","duration":83.296,"format_id":"hls_aac_160k","ext":"m4a"}\n');
+            child.stderr.write(diagnostic);
+            child.stdout.end('bytes');
+            child.emit('close', diagnostic ? 1 : 0);
+        });
+        return child;
+    });
+    let event;
+    music.on('download:error', error => { event = error; });
+    const options = { output: dir, format: 'mp3', fallback: false, cover: true, preview: 'temporary',
+        signal: AbortSignal.timeout(8000), retries: 2, onPreview: t.mock.fn() };
+    await assert.rejects(music.download(track, options), error => {
+        assert.equal(error, event);
+        assert.equal(error.code, 'DRM_PROTECTED');
+        assert.equal(error.retryable, false);
+        assert.doesNotMatch(error.message, /private\.example/);
+        return true;
+    });
+    assert.equal(spawn.mock.callCount(), 1);
+    assert.equal(options.onPreview.mock.callCount(), 0);
+    assert.deepEqual(await readdir(dir), []);
+    diagnostic = 'ERROR: connection timed out';
+    await assert.rejects(music.download(track, { ...options, retries: 1 }), { code: 'TIMEOUT', retryable: true });
+    assert.equal(spawn.mock.callCount(), 3);
+    const yt = music.soundCloud.ytDlp;
+    for (const [line, code] of [
+        ['Requested format is not available', 'FORMAT_UNAVAILABLE'], ['HTTP Error 401', 'ACCESS_DENIED'],
+        ['HTTP Error 429', 'RATE_LIMIT'], ['Connection reset', 'NETWORK_ERROR']
+    ]) {
+        diagnostic = 'ERROR: ' + line;
+        await assert.rejects(yt.inspect(url), { code });
+    }
+    selected = true;
+    diagnostic = '';
+    const stream = await yt.openSoundCloudStream(url, track.id, track.milliseconds, options.signal);
+    assert.equal(Buffer.concat(await stream.toArray()).toString(), 'bytes');
+    diagnostic = fatal;
+    const partial = await yt.openSoundCloudStream(url, track.id, track.milliseconds, options.signal);
+    await assert.rejects(partial.toArray(), { code: 'DRM_PROTECTED', retryable: false });
 });

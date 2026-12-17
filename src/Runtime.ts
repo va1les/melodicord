@@ -3,6 +3,7 @@ import { inspect } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export interface ErrorContext {
+    retryable?: boolean;
     cause?: unknown;
     provider?: string;
     parameter?: string;
@@ -19,6 +20,7 @@ export function redact(message: string) {
 }
 
 export class MelodicordError extends Error {
+    readonly retryable?: boolean;
     readonly provider?: string;
     readonly parameter?: string;
     readonly expected?: string;
@@ -28,6 +30,7 @@ export class MelodicordError extends Error {
     constructor(readonly code: string, readonly operation: string, message: string, context: ErrorContext = {}) {
         super(redact(message), { cause: context.cause });
         this.name = new.target.name;
+        this.retryable = context.retryable;
         this.provider = context.provider;
         this.parameter = context.parameter;
         this.expected = context.expected;
@@ -55,7 +58,7 @@ export function failure(operation: string, cause: unknown, provider?: string) {
     const message = err?.message ?? 'Operation failed.';
     if (err?.name === 'AbortError') return new MelodicordError('CANCELLED', operation, 'Operation cancelled.', context);
     if (err?.name === 'TimeoutError' || /timed out/i.test(message)) {
-        return new MelodicordError('TIMEOUT', operation, 'Operation timed out.', context);
+        return new MelodicordError('TIMEOUT', operation, 'Operation timed out.', { ...context, retryable: true });
     }
     if (err?.code === 'ENOENT' && err.syscall?.startsWith('spawn')) {
         return new DependencyError('MISSING_TOOL', operation, 'Cannot start external tool.', {
@@ -65,7 +68,7 @@ export function failure(operation: string, cause: unknown, provider?: string) {
     if (provider) {
         const code = /\b429\b/.test(message) ? 'RATE_LIMIT' : /network|fetch failed|ECONN/i.test(message)
             ? 'NETWORK_ERROR' : 'PROVIDER_ERROR';
-        return new ProviderError(code, operation, message, context);
+        return new ProviderError(code, operation, message, { ...context, retryable: code === 'NETWORK_ERROR' ? true : undefined });
     }
     if (operation.startsWith('audio.')) return new AudioProcessingError('AUDIO_FAILED', operation, message, context);
     if (operation.startsWith('metadata.')) return new MetadataError('METADATA_FAILED', operation, message, context);
@@ -174,7 +177,8 @@ export class TaskQueue {
                             resolve(value);
                             return;
                         } catch (error) {
-                            if (signal.aborted || info.attempts > retries || error instanceof ValidationError) throw error;
+                            if (signal.aborted || info.attempts > retries || error instanceof ValidationError ||
+                                (error as { retryable?: boolean } | null)?.retryable === false) throw error;
                             await delay(Math.min(5000, 100 * 2 ** info.attempts), undefined, { signal });
                         }
                     }

@@ -46,7 +46,7 @@ export function configure(options: MelodicordOptions) {
     check(options.tools, 'ffmpeg ffprobe ytDlp', 'tools');
     check(options.cache, 'enabled ttl maxEntries maxBytes disabled adapter', 'cache');
     check(options.audio, 'concurrency', 'audio');
-    if (options.soundCloud !== false) check(options.soundCloud, 'executable soundCloudCookies fetch timeout', 'soundCloud');
+    if (options.soundCloud !== false) check(options.soundCloud, 'executable soundCloudCookies fetch timeout concurrency', 'soundCloud');
     for (const [name, settings] of Object.entries(options.providers ?? {})) {
         check(settings, 'enabled priority retries interval timeout', name);
     }

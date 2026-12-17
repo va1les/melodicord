@@ -56,6 +56,13 @@ export class AudioUnavailableError extends MelodicordError {
     constructor(message: string) { super('AUDIO_UNAVAILABLE', 'resolveAudio', message); }
 }
 
+export class ProtectedStreamError extends MelodicordError {
+    constructor() {
+        super('DRM_PROTECTED', 'resolveAudio', 'No full public SoundCloud stream. The recording is DRM protected.',
+            { provider: 'soundcloud', retryable: false });
+    }
+}
+
 export interface AudioLoader {
     name: string;
     resolve(signal: AbortSignal, report: (message: string) => void): Promise<AudioSource | undefined>;

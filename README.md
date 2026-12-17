@@ -1,94 +1,128 @@
 # Melodicord
 
-SoundCloud search, playback, MP3 previews and audio export for Node.js.
+**Open-source modular music engine for TypeScript.** Search catalogs, download authorized audio, edit recordings and organize local collections with Node.js. Processing and network access run on your machine. The SDK needs no Melodicord account, server, proxy or telemetry.
 
-## Run the demo
+This branch contains the v2 API in development. The public 1.x npm package has a different API. Until the next release, install a tarball from this branch.
 
-Use Node.js 22.12 or newer, FFmpeg with ffprobe, and [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases). Install the tools on PATH or configure their paths in a local `.env` using [the example](.env.example). The demo also recognizes yt-dlp in `.cache/tools/`.
+## Installation
+
+Use Node.js 22.12 or later. Install FFmpeg and ffprobe for processing, validation and file export. Install [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases) for SoundCloud transfers and fallback search. The SDK does not download tools or change PATH.
 
 ```sh
+git clone --branch dev/v2 https://github.com/va1les/melodicord.git
+cd melodicord
 npm ci
-npm run diagnose
-npm run demo -- --preview --format=m4a
+npm test
+npm pack
 ```
 
-On Windows use `npm.cmd` if PowerShell blocks npm.ps1. Enter an artist, song title, `artist - title` or a public SoundCloud track URL. Select the recording by number. Use 0 for another search or a blank query to quit. The demo saves to `./downloads` by default. Add `--preview` to save a separate MP3 alongside the full recording. The demo never starts a player. Use `--debug` for transfer details.
+In your application run `npm install /path/to/melodicord-1.0.3.tgz` using the path printed by `npm pack`. TypeScript users should install `@types/node`. Named ESM imports and CommonJS `require('melodicord')` are supported. Import a single module with `import { Audio } from 'melodicord/audio'`.
 
-## Search and download
+On Windows use `npm.cmd` if PowerShell blocks npm.ps1. Run `npm run diagnose` or `npm run demo -- --preview` in the checkout. The demo reads an optional [.env](.env.example). The library does not load it. Enter a query or a public permalink, choose a track by number and check the output path. No player starts.
+
+## Quick start
+
+```js
+import { Melodicord, MelodicordError } from 'melodicord';
+
+const music = new Melodicord({
+    storage: { directory: './music' },
+    downloads: { concurrency: 2, format: 'mp3', onConflict: 'unique' },
+    cache: { ttl: 60000 },
+    logger: { level: 'silent' }
+});
+
+music.on('download:progress', (track, bytes) => console.log(track.title, bytes));
+music.on('cache:hit', kind => console.log('Cache hit', kind));
+
+try {
+    await music.initialize();
+    const tracks = await music.search('sc: Gone Goose', { limit: 5 });
+    for (const track of tracks) console.log(track.title, track.author?.name, track.url);
+    const [track] = tracks;
+    if (track) {
+        const file = await music.download(track, {
+            preview: true,
+            onPreview: clip => console.log('Preview ready', clip.path),
+            cover: true
+        });
+        console.log(file.path, file.audio?.source, file.milliseconds);
+    }
+} catch (error) {
+    if (error instanceof MelodicordError) console.error(error.operation, error.code, error.message);
+    else throw error;
+} finally {
+    await music.dispose();
+}
+```
+
+Only save recordings and images you have permission to use. Availability can change between search and transfer. A public stream alone does not grant redistribution rights. See [SoundCloud behavior](docs/soundcloud.md).
+
+## Local workflow
 
 ```js
 import { Melodicord } from 'melodicord';
 
-const music = new Melodicord();
-const tracks = await music.search('Gone Goose', { limit: 8 });
-for (const track of tracks) console.log(track.title, track.author?.name, track.duration, track.url);
-
-const [track] = tracks;
-if (!track) throw new Error('No matches.');
-const file = await music.download(track, {
-    output: './downloads',
-    format: 'mp3',
-    onConflict: 'unique',
-    cover: true,
-    preview: true,
-    onPreview({ path, milliseconds }) {
-        console.log('Preview', milliseconds, path);
-    }
-});
-console.log(file.path, file.preview?.path);
+const library = new Melodicord({ soundCloud: false, storage: { directory: './music' } });
+try {
+    await library.initialize();
+    const track = await library.tracks.import('./source.mp3', 'session.mp3', 'unique');
+    await library.metadata.update(track.filename, { title: 'Session', artist: ['Ana', 'Kai'] });
+    const clip = await library.audio.preview(track.filename, { start: 5, duration: 20, fadeOut: 1 });
+    const mix = await library.audio.process(track.filename, {
+        operations: [{ type: 'trim', start: 0, end: 15 }, { type: 'normalize' }],
+        output: './music/mix.flac'
+    });
+    const list = library.playlists.create('Sessions', [track]);
+    console.log(library.playlists.export(list.id, 'm3u8'));
+    console.log(await library.metadata.read(mix.path));
+    await library.files.delete(clip.path);
+} finally {
+    await library.dispose();
+}
 ```
 
-SoundCloud is the only built-in online catalog. Plain text, `sc:` and `soundcloud:` use the same search. Up to eight results are fetched from public pages, with yt-dlp as a fallback if the search page provides no track links. Successful text searches are cached for 60 seconds per instance, up to 64 queries. Direct links and access checks always fetch fresh metadata. Pass `signal` to cancel search or download. Set `soundCloud: { executable: '/path/to/yt-dlp' }` to use a custom binary.
+Use source recordings long enough for the chosen intervals. Editing produces a new file, while metadata updates modify the selected file. Managed deletion never recurses. Use `localDir` to enable the local search provider explicitly.
 
-### Preview files
-
-`preview: true` saves `Artist - Title (preview).mp3` in the output directory using the same transfer as the full recording. The 128 kbps MP3 covers the first 30 seconds or the available duration of a shorter track. If the name is taken, the preview gets a numeric suffix. The engine emits `previewReady(track, { path, milliseconds })` and calls `onPreview` as soon as the clip can be opened. The download result includes `file.preview` when a preview was saved.
-
-Use `preview: 'temporary'` for a disposable clip. Read it immediately or return a promise from `onPreview` while using it. A successful export releases the temporary file once both the transfer and the callback are finished. An async callback does not delay delivery of the full file. Cancellation or a failed transfer can invalidate the clip. Handle errors from your own upload in the callback.
-
-Preview generation is optional and disabled by default. Timing depends on the transfer and container. A short or fast transfer can finish before the clip is ready. Some formats need the whole file to decode, so a preview may be unavailable. Local files skip preview generation. The full file is validated separately. See [SoundCloud download details](docs/soundcloud.md) for access and format checks.
-
-## Local files
-
-Set `localDir` to open a relative filename inside that directory. Use `new Melodicord({ localDir: './music', soundCloud: false })` for offline use. The directory is never indexed. See [local playback](examples/local.mjs). Release the temporary resource returned by `await music.getAudio(track)` with `await resource.release()` in a `finally` block.
-
-## Formats, validation and tags
+## Extend the catalog
 
 ```js
-const saved = await music.download(track, {
-    output: './downloads', format: 'mp3', bitrate: 320, metadata: true, cover: true
-});
-console.log(saved.path, saved.size, saved.audio, saved.coverError);
+import { Melodicord } from 'melodicord';
 
-await music.metadata.write(saved.path, {
-    title: 'Весна', artist: ['Свет', 'Étoile'], year: 2026,
-    album: 'Небо', trackNumber: 1, cover: './cover.jpg'
+const client = new Melodicord({ soundCloud: false });
+client.providers.register({
+    name: 'collection',
+    capabilities: ['search', 'metadata'],
+    async search(query) {
+        const records = [{ id: '1', from: 'collection', title: 'Night Train' }];
+        return records.filter(item => item.title.toLowerCase().includes(query.toLowerCase()));
+    }
 });
-console.log(await music.metadata.read(saved.path));
-// To clear ID3 tags explicitly, use await music.metadata.remove(saved.path).
+console.log(await client.search('night', { source: 'collection' }));
+client.cache.set('recent', ['1'], 'metadata', 30000);
+console.log(client.cache.get('recent'));
+await client.dispose();
 ```
 
-`format` accepts `mp3` (default), `wav`, `flac`, `m4a`, `aac`, `ogg`, `opus` and `original`. Original mode copies the verified input byte for byte unless tagging or artwork is explicitly requested. It returns the actual extension. Other formats reuse compatible audio when possible. Setting an explicit bitrate requests encoding for lossy output. The default lossy encoder rate is 192 kbps. A higher target bitrate cannot restore lost detail. Use an FFmpeg build with the encoders you need, including libmp3lame, libopus and libvorbis.
+SoundCloud is the only built-in online provider. Register additional adapters to enable other catalog prefixes. Provider support for IDs, metadata, availability and collection types varies. SoundCloud text search reads public pages and may break if they change. It exposes up to eight results. No remote collection, recommendation or lyrics service ships with the SDK.
 
-Both the input and final file pass ffprobe and a full decode before publication. The validator compares the decoded duration to the expected duration with 2% tolerance bounded to 150–3000 ms. Without a trusted reference, decoding alone cannot prove a recording is complete. The old `verifyDuration` flag is retained for compatibility. `probeAudio(path, signal?)` and `validateAudio(path, expectedMs, signal)` are also exported.
+## Modules
 
-Set `onConflict` to `'error'` (default, `EEXIST`), `'unique'` (numeric suffix) or `'overwrite'` (explicit replacement only after processing succeeds). The first two policies use atomic hard links and require a supporting filesystem. Overwrite uses a same-directory rename and refuses to replace the input itself. Temporary inputs are released automatically. Defaults are 120000 ms total `timeout`, 60000 ms `transferTimeout` per loader and 100 MiB `maxBytes` for input and output.
+| Guide | Topics |
+| --- | --- |
+| [Providers and search](docs/search.md) | Capabilities, filters, identifiers, parallel search and custom providers |
+| [Downloads](docs/downloads.md) | Full audio, preview timing, conflicts, progress and cancellation |
+| [Audio](docs/audio.md) | FFmpeg operations, formats, limits and waveform |
+| [Metadata and artwork](docs/metadata.md) | Tag patches, images and format limitations |
+| [Files, tracks and playlists](docs/library.md) | Managed paths, external imports, collection exchange |
+| [Runtime](docs/runtime.md) | Configuration, storage, cache, tasks, events, errors, lifecycle and deployment |
 
-Except in original mode, metadata defaults to enabled. Artwork is opt-in. The same `Metadata` module reads and patches tags including album artist, release date, disc number, genre and ISRC. Use `releaseDate` for a full date, `genre` or `artist` for one or more strings. Container support varies by field. Legacy ID3v2.2/2.3 writes migrate readable common fields to ID3v2.4. Unrecognized legacy frames may not survive migration.
+See [Node.js](examples/local.mjs), [TypeScript](examples/library.ts), [Telegram integration](examples/telegram.mjs) and [Web API integration](examples/web.mjs). No platform dependencies are required by the core.
 
-`cover: true` uses an embedded local cover or artwork from an approved host. For SoundCloud track thumbnails ending in `-large.jpg`, Melodicord tries the original artwork, then the 1080×1080 and 500×500 versions of the same image before falling back to the thumbnail.
+## Development
 
-You can also supply a file path, Buffer or approved HTTPS URL. JPEG and PNG covers are limited to 5 MiB. Missing covers return `coverError` unless `requireCover: true` is set. Use only artwork you have permission to embed.
-
-The built-in media client checks hosts, resolved public IPs and redirects. To allow other trusted cover domains, pass `coverHosts: ['images.example.org']` to the constructor. Treat local paths, custom providers and configuration as trusted application input. Catalog requests use Node's `fetch`. If your Node version supports [`--use-env-proxy`](https://nodejs.org/learn/http/enterprise-network-configuration), enable it explicitly to use configured environment proxies for catalog requests. The guarded media client connects directly with verified DNS and TLS. An API request succeeding through a proxy does not prove the cover or audio host is reachable.
-
-## Custom providers
-
-Pass custom providers in `metadataProviders` and `audioProviders` to either constructor. Passing either array replaces the default SoundCloud setup. Set `soundCloud: {}` alongside custom providers to include it explicitly. An empty search result or an undefined audio source lets the next provider try. Throw `AudioUnavailableError` from `resolve` or `open` for a missing recording or ambiguous match. Authentication, access denial, network failures, rate limits and cancellation must not be reported as misses.
-
-- `MetadataProvider.search(query, options)` returns a promise of `TrackOptions[]`. Specify `name` for explicit selection.
-- `AudioProvider.resolve(track, signal?, purpose?)` returns a promise of `{ source, id, filename }`, `{ source, id, open }` or `undefined`. Check permission for `'playback'`, `'cache'` and `'export'` independently. Return `streamOnly: true` for a playback stream that must not be cached or exported. Use stable IDs within each source. `open(signal)` returns a promise of a Node readable stream and should respect cancellation. Custom providers must enforce their own network policy.
+Run `npm run typecheck`, `npm test`, `npm run build` and `npm pack --dry-run`. See [contributing](CONTRIBUTING.md), [security](SECURITY.md) and [changes](CHANGELOG.md).
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). External executables have their own licenses.

@@ -24,7 +24,7 @@ test('catalog separates releases and playlists, resolves missing IDs in order an
     const next = { ...song, title: 'Again', id: 67890, permalink_url: profile + '/again' };
     const page = (hydratable, data) => new Response('<script>window.__sc_hydration = ' +
         JSON.stringify([{ hydratable, data }]) + ';</script>');
-    const client = new Melodicord({ soundCloud: { fetch: async path => {
+    const client = new Melodicord({ soundCloud: { api: false, fetch: async path => {
         if (path.endsWith('/search/sets?q=Goose')) {
             return new Response('<h2><a href="/gonegoose/sets/favorites"></a></h2><h2><a href="/gonegoose/sets/album"></a></h2>');
         }
@@ -76,7 +76,7 @@ test('catalog separates releases and playlists, resolves missing IDs in order an
 
 test('a set never substitutes a private track or a different recording for a missing ID', async t => {
     const album = 'https://soundcloud.com/gonegoose/sets/test';
-    const music = new Melodicord({ soundCloud: { fetch: async path => path === url ? html(publication) :
+    const music = new Melodicord({ soundCloud: { api: false, fetch: async path => path === url ? html(publication) :
         new Response('<script>window.__sc_hydration = ' + JSON.stringify([{ hydratable: 'playlist', data: {
             user: publication.user, public: true, is_album: true, title: 'Test', id: 10, permalink_url: album,
             tracks: [{ id: 42, kind: 'track' }, { ...publication, public: false }]
@@ -90,7 +90,7 @@ test('a set never substitutes a private track or a different recording for a mis
 });
 
 test('default search uses public SoundCloud links, caches copies and rechecks access before playback', async t => {
-    const music = new Melodicord();
+    const music = new Melodicord({ soundCloud: { api: false } });
     let policy = 'ALLOW';
     const pages = t.mock.method(globalThis, 'fetch', async key => {
         if (key === 'https://soundcloud.com/search/sounds?q=Gone%20Goose') {
@@ -127,7 +127,7 @@ test('falls back to yt-dlp search and fetches the explicitly authorized author f
         assert.ok(signal instanceof AbortSignal);
         return Readable.from([mp3]);
     });
-    const adapter=new SoundCloud();
+    const adapter=new SoundCloud({ api: false });
     const [row]=await adapter.search('Gone Goose - Obviously (Original Mix)');
     assert.equal(row.title,'Obviously (Original Mix)');
     assert.equal(row.downloadAllowed,true);
@@ -148,7 +148,7 @@ test('falls back to yt-dlp search and fetches the explicitly authorized author f
 test('excludes private and restricted tracks, untrusted download hosts and unofficial permissions', async t => {
     let data=publication;
     const fetch=t.mock.method(globalThis,'fetch',async () => html(data));
-    const cloud=new SoundCloud();
+    const cloud=new SoundCloud({ api: false });
     assert.deepEqual(await cloud.search('https://soundcloud.com/gonegoose/obviously/s-secret'),[]);
     assert.equal(fetch.mock.callCount(),0);
     for(const override of [
@@ -181,7 +181,7 @@ test('rechecks permission at open and rejects a link returning invalid audio', a
     let data=publication;
     t.mock.method(globalThis,'fetch',async () => html(data));
     const binary=t.mock.method(http,'openMedia',async () => Readable.from([Buffer.from('<html>no audio</html>')]));
-    const cloud=new SoundCloud();
+    const cloud=new SoundCloud({ api: false });
     const [row]=await cloud.search(url);
     const plan=await cloud.resolve(new Track(row));
     data={...publication,description:''};
@@ -196,7 +196,7 @@ test('stream hints distinguish encrypted, mixed, partial and unknown formats wit
     const locked = { format: { protocol: 'cbc-encrypted-hls' } };
     const clear = { format: { protocol: 'hls' } };
     let formats;
-    const music = new Melodicord({ soundCloud: { fetch: async () => html({ ...row, media: { transcodings: formats } }) } });
+    const music = new Melodicord({ soundCloud: { api: false, fetch: async () => html({ ...row, media: { transcodings: formats } }) } });
     t.after(() => music.dispose());
     const cloud = music.soundCloud;
     const inspect = t.mock.method(cloud.ytDlp, 'inspect', assert.fail);
@@ -229,7 +229,7 @@ test('ordered pool reuses canonical metadata, refills slots and retries only mis
     const calls = [];
     let release, active = 0, peak = 0, fail = true;
     const first = new Promise(resolve => { release = resolve; });
-    const music = new Melodicord({ soundCloud: { concurrency: 2, fetch: async path => {
+    const music = new Melodicord({ soundCloud: { api: false, concurrency: 2, fetch: async path => {
         if (path.includes('/search/')) return new Response(pages);
         const id = Number(path.at(-1));
         calls.push(id);
@@ -256,7 +256,7 @@ test('identical search subscribers cancel independently and rate limits stop que
     const gate = Promise.withResolvers();
     const called = Promise.withResolvers();
     let calls = 0;
-    const music = new Melodicord({ soundCloud: { concurrency: 1, fetch: async (path, { signal }) => {
+    const music = new Melodicord({ soundCloud: { api: false, concurrency: 1, fetch: async (path, { signal }) => {
         calls++;
         if (path.includes('/search/')) {
             called.resolve();
@@ -283,7 +283,7 @@ test('cancelling the last reader releases the pool and a new caller can retry th
     const started = Promise.withResolvers();
     const stopped = Promise.withResolvers();
     let startedOnce = false;
-    const music = new Melodicord({ soundCloud: { concurrency: 1, fetch: async (path, { signal }) => {
+    const music = new Melodicord({ soundCloud: { api: false, concurrency: 1, fetch: async (path, { signal }) => {
         if (path.includes('/search/')) return new Response('<h2><a href="/gonegoose/obviously"></a></h2>');
         if (startedOnce) return html(publication);
         startedOnce = true;
@@ -320,7 +320,7 @@ test('retrying a transient alternative does not reopen a protected route', async
 
 test('public collections keep exact IDs, page lazily and skip changed or private recordings', async () => {
     const calls = [];
-    const provider = new SoundCloud({fetch: async link => {
+    const provider = new SoundCloud({api: false, fetch: async link => {
         calls.push(link);
         if (link.includes('/search/sets?')) return new Response(['a','b','c'].map(key =>
             '<h2><a href="/artist/sets/' + key + '">Test</a></h2>').join(''));
@@ -343,4 +343,62 @@ test('public collections keep exact IDs, page lazily and skip changed or private
     assert.equal(page[0].id,'12345');
     assert.deepEqual(await provider.collectionPage(sets[0].url,'album',1,1),[]);
     await assert.rejects(provider.collectionPage('https://localhost/a/sets/b','album',0,1), /Invalid/);
+});
+
+function apiFixture(respond) {
+    const calls = [];
+    let generation = 0;
+    const fetch = async (target, init) => {
+        const { hostname, pathname, searchParams } = new URL(target);
+        calls.push(pathname);
+        assert.equal(init.redirect, 'error');
+        if (target === 'https://soundcloud.com/') {
+            generation++;
+            return new Response('<script src="https://a-v2.sndcdn.com/app.js"></script><script src="https://other.invalid/app.js"></script>');
+        }
+        if (hostname === 'a-v2.sndcdn.com') return new Response('client_id:"' + String(generation).repeat(32) + '"');
+        if (hostname === 'api-v2.soundcloud.com') assert.equal(searchParams.get('client_id'), String(generation).repeat(32));
+        return respond(pathname, searchParams, init, generation);
+    };
+    return { cloud: new SoundCloud({ fetch }), calls };
+}
+
+test('JSON catalog shares public client discovery, refreshes once and filters restricted or malformed rows', async () => {
+    const { cloud, calls } = apiFixture((path, params, init, generation) => {
+        assert.equal(path, '/search/tracks');
+        assert.equal(params.get('limit'), '8');
+        if (generation === 1) return new Response(null, { status: 401 });
+        return Response.json({ collection: [
+            { ...publication, media: { transcodings: [{ url: 'https://private.invalid/audio', format: { protocol: 'hls' } }] } },
+            ...[{ sharing: 'private' }, { secret_token: 'hidden' }, { policy: 'BLOCK' }, { policy: 'SNIP' },
+                { permalink_url: url + '?secret_token=x' }, { id: 0 }, { permalink_url: 'https://localhost/a/b' }]
+                .map(params => ({ ...publication, ...params }))
+        ] });
+    });
+    const [a, b] = await Promise.all([cloud.search('Gone Goose - Obviously (Original Mix)'), cloud.search('Goose')]);
+    assert.deepEqual(a.map(row => row.id), ['12345']);
+    assert.deepEqual(a, b);
+    assert.equal(calls.filter(path => path === '/').length, 2);
+    assert.equal(calls.filter(path => path === '/app.js').length, 2);
+    assert.doesNotMatch(JSON.stringify(a), /client_id|private\.invalid|secret_token/);
+    await cloud.search('another');
+    assert.equal(calls.at(-1), '/search/tracks');
+});
+
+test('empty JSON stays empty, malformed schemas fail and transient server errors use HTML', async () => {
+    const { cloud, calls } = apiFixture((path, params) => {
+        if (path === '/search/tracks') {
+            if (params.get('q') === 'empty') return Response.json({ collection: [] });
+            if (params.get('q') === 'invalid') return Response.json({ data: [] });
+            return new Response(null, { status: 503 });
+        }
+        if (path === '/search/sounds') return new Response('<h2><a href="/gonegoose/obviously">Song</a></h2>');
+        assert.equal(path, '/gonegoose/obviously');
+        return html(publication);
+    });
+    assert.deepEqual(await cloud.search('empty'), []);
+    await assert.rejects(cloud.search('invalid'), { code: 'INVALID_RESPONSE' });
+    assert.equal(calls.length, 4);
+    assert.equal((await cloud.search('fallback'))[0].id, '12345');
+    assert.deepEqual(calls.slice(-3), ['/search/tracks', '/search/sounds', '/gonegoose/obviously']);
 });

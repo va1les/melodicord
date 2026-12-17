@@ -6,11 +6,13 @@ import { Track, type CatalogArtist, type CatalogCollection, type TrackAuthor, ty
 import { failure, integer, ProviderError, TaskQueue, ValidationError } from '../Runtime';
 import { AudioUnavailableError, ProtectedStreamError, type AudioLoader, type AudioProvider, type AudioPurpose, type MetadataProvider, type SearchOptions } from './types';
 import { searchSoundCloudMetadata, YtDlp, type YtDlpOptions } from './YtDlpSearch';
+import { ApiUnavailable, SoundCloudApi } from './SoundCloudApi';
 
 export interface SoundCloudOptions extends YtDlpOptions {
     fetch?: typeof fetch;
     timeout?: number;
     concurrency?: number;
+    api?: boolean;
 }
 
 type Row = Record<string, unknown>;
@@ -170,6 +172,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
     readonly name = 'soundcloud';
     readonly ytDlp: YtDlp;
     private readonly requests: TaskQueue;
+    readonly #api?: SoundCloudApi;
     private readonly pending = new Map<string, { controller: AbortController; result: Promise<unknown>; readers: number }>();
     private retryAt = 0;
     readonly capabilities = ['search', 'metadata', 'download', 'preview', 'artwork', 'artist', 'album', 'playlist'] as const;
@@ -177,6 +180,19 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
     constructor(private readonly options: SoundCloudOptions = {}, private cache = new Cache()) {
         this.ytDlp = new YtDlp(options);
         this.requests = new TaskQueue(integer(options.concurrency ?? 8, 'soundCloud.concurrency', 1, 8));
+        if (options.api !== false) this.#api = new SoundCloudApi((url, signal) => this.page(url, signal));
+    }
+
+    private async apiRead<T>(signal: AbortSignal, read: (api: SoundCloudApi) => Promise<T>) {
+        signal.throwIfAborted();
+        if (!this.#api) return;
+        try { return { value: await read(this.#api) }; }
+        catch (error) {
+            signal.throwIfAborted();
+            if (error instanceof ApiUnavailable || (error as Error).name === 'TimeoutError') return;
+            if (error instanceof ProviderError && ['ACCESS_DENIED', 'NETWORK_ERROR', 'TIMEOUT'].includes(error.code)) return;
+            throw error;
+        }
     }
 
     /** Share catalog reads only. The last departing reader cancels the underlying request. */
@@ -215,13 +231,15 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         if (Date.now() < this.retryAt) throw limited();
         const deadline = AbortSignal.timeout(this.options.timeout ?? 10_000);
         const signal = parent ? AbortSignal.any([parent,deadline]) : deadline;
+        const api = url.startsWith('https://api-v2.soundcloud.com/');
         let response: Response;
         try {
             response = await (this.options.fetch ?? fetch)(url, {
-                signal, redirect: 'error', headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'text/html' }
+                signal, redirect: 'error', headers: { 'User-Agent': 'Mozilla/5.0', Accept: api ? 'application/json' : 'text/html' }
             });
         } catch (error) {
             signal.throwIfAborted();
+            if (api) throw new ApiUnavailable();
             throw failure('soundcloud.page', error, this.name);
         }
         if (response.status === 404 || response.status === 410) {
@@ -257,6 +275,10 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
                 }
                 chunks.push(Buffer.from(value));
             }
+        } catch (error) {
+            signal.throwIfAborted();
+            if (api && error instanceof TypeError) throw new ApiUnavailable();
+            throw error;
         } finally { reader.releaseLock(); }
         return Buffer.concat(chunks).toString('utf8');
     }
@@ -550,6 +572,25 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         const cacheKey = 'soundcloud:' + maximum + ':' + input.toLowerCase();
         const cached = this.cache.get<TrackOptions[]>(cacheKey, 'search');
         if (cached) return cached;
+        const matches = (row: TrackOptions) => !split || (key(row.artists?.[0]?.name ?? '') === key(split[1]!) &&
+            key(row.title) === key(split[2]!));
+        if (this.#api) {
+            const response = await this.lookup('api:' + maximum + ':' + lookup, signal,
+                abort => this.apiRead(abort, api => api.searchTracks(lookup, maximum, abort)));
+            if (response) {
+                const tracks: TrackOptions[] = [];
+                for (const data of response.value) {
+                    const url = permalink(data.permalink_url);
+                    if (!url || !visible(data) || (data.kind && data.kind !== 'track')) continue;
+                    const track = this.toTrack(url, data);
+                    if (!track) continue;
+                    this.cache.set('soundcloud:track:' + url, track);
+                    if (matches(track)) tracks.push(track);
+                }
+                this.cache.set(cacheKey, tracks, 'search');
+                return tracks;
+            }
+        }
         const urls = await this.lookup('links:' + maximum + ':' + lookup, signal, abort => this.links(lookup, maximum, abort));
         const page = await Promise.allSettled(urls.map(url => this.catalogTrack(url, signal)));
         signal?.throwIfAborted();
@@ -559,9 +600,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
             if (result.status === 'rejected') { failure ??= result.reason; continue; }
             const row = result.value;
             if (!row) continue;
-            const author = row.artists?.[0]?.name;
-            if (split && (!author || key(author) !== key(split[1]!) || key(row.title) !== key(split[2]!))) continue;
-            tracks.push(row);
+            if (matches(row)) tracks.push(row);
         }
         if (!tracks.length && failure) throw failure;
         if (tracks.length && !failure) {

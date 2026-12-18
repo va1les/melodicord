@@ -1,3 +1,4 @@
+import { SoundCloud } from './providers/SoundCloud';
 import { Track } from './Track';
 import { Matcher } from './Matcher';
 import { integer, ValidationError } from './Runtime';
@@ -22,10 +23,11 @@ export async function searchCatalogs(registry: ProviderRegistry, query: string, 
     }
     if (!input || input.length > 2048) throw new ValidationError('INVALID_QUERY', 'search', 'Expected a non-empty query up to 2048 characters.');
     if (!providers && /^https:\/\/(?:www\.|m\.)?soundcloud\.com\//i.test(input)) providers = 'soundcloud';
-    const limit = integer(options.limit ?? 100, 'limit', 1, 1000);
-    const offset = integer(options.offset ?? (integer(options.page ?? 1, 'page') - 1) * limit, 'offset', 0, 10000);
     const all = mode ? mode === 'all' : Array.isArray(providers);
     const selected = providers ? [...new Set([providers].flat())].map(name => registry.get(name)) : registry.catalogs;
+    const paged = selected.length === 1 && selected[0] instanceof SoundCloud;
+    const limit = integer(options.limit ?? (paged ? 8 : 100), 'limit', 1, 1000);
+    const offset = integer(options.offset ?? (integer(options.page ?? 1, 'page') - 1) * limit, 'offset', 0, 10000);
     const errors: SearchResults['errors'] = [];
     const key = normalize(input);
     const matches = (track: Track) => {
@@ -38,7 +40,8 @@ export async function searchCatalogs(registry: ProviderRegistry, query: string, 
     const read = async (provider: MetadataProvider) => {
         try {
             const rows = await registry.request(provider, abort => provider.search(input, {
-                field, providers: provider.name, mode, limit: limit + offset, signal: abort
+                field, providers: provider.name, mode, limit: paged ? limit : provider instanceof SoundCloud && !options.limit ? 8 : limit + offset,
+                offset: paged ? offset : undefined, signal: abort
             }), signal);
             const list = rows.map(row => new Track(row));
             if (list[0]?.playlist) return list.filter(track => track.playlist);
@@ -88,5 +91,5 @@ export async function searchCatalogs(registry: ProviderRegistry, query: string, 
             default: return relevance(b) - relevance(a);
         }
     });
-    return Object.defineProperty(collection ?? results.slice(offset, offset + limit), 'errors', { value: errors }) as SearchResults;
+    return Object.defineProperty(collection ?? results.slice(paged ? 0 : offset, paged ? limit : offset + limit), 'errors', { value: errors }) as SearchResults;
 }

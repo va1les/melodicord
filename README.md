@@ -106,6 +106,8 @@ try {
 }
 ```
 
+For a public SoundCloud link, including a mobile share link, call [`music.resolveUrl(url, { signal })`](docs/search.md#public-soundcloud-links). The result identifies a track, artist, album or playlist and includes its canonical URL.
+
 Use `searchPlaylists` for curated sets and `artistTracks` for uploads by profile URL. The demo understands `album: NEWLIGHTCHILD`, `playlist: NEWLIGHTCHILD` and `artist: smazzi`. See [catalog details and JSON](docs/search.md#albums-playlists-and-artists) for pagination and exact release matching.
 
 ## Local workflow

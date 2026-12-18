@@ -1,4 +1,5 @@
 import { SoundCloud } from './providers/SoundCloud';
+import { soundCloudAddress } from './providers/SoundCloudUrl';
 import { Track } from './Track';
 import { Matcher } from './Matcher';
 import { integer, ValidationError } from './Runtime';
@@ -22,7 +23,7 @@ export async function searchCatalogs(registry: ProviderRegistry, query: string, 
         input = input.slice(prefix[0].length);
     }
     if (!input || input.length > 2048) throw new ValidationError('INVALID_QUERY', 'search', 'Expected a non-empty query up to 2048 characters.');
-    if (!providers && /^https:\/\/(?:www\.|m\.)?soundcloud\.com\//i.test(input)) providers = 'soundcloud';
+    if (!providers && soundCloudAddress.test(input)) providers = 'soundcloud';
     const all = mode ? mode === 'all' : Array.isArray(providers);
     const selected = providers ? [...new Set([providers].flat())].map(name => registry.get(name)) : registry.catalogs;
     const paged = selected.length === 1 && selected[0] instanceof SoundCloud;

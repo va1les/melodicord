@@ -1,5 +1,11 @@
 # Changes
 
+## 2.2.0
+
+- Added [`resolveUrl()`](docs/search.md#public-soundcloud-links) and the `ResolvedSoundCloudUrl` type for public SoundCloud tracks, artists, albums and playlists.
+- Added mobile share links to search, details and collection methods. The SDK validates each redirect and shares successful link expansions for 120 seconds. Track lookups still check current availability.
+- Profile links ending in `/tracks` resolve to the artist. Applications can load uploads and collection pages on demand.
+
 ## 2.1.0
 
 - Added native SoundCloud streaming for supported public HLS and progressive formats, standalone 30-second previews and a fallback path for transient failures.

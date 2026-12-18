@@ -8,7 +8,8 @@ import { DownloadDiscovery, type DownloadOffer, DownloadError } from './Download
 import { Metadata } from './Metadata';
 import { Matcher } from './Matcher';
 import { formats, encodePreview } from './audio/FFmpeg';
-import { SoundCloud } from './providers/SoundCloud';
+import { SoundCloud, type ResolvedSoundCloudUrl } from './providers/SoundCloud';
+import { soundCloudAddress, soundCloudLink } from './providers/SoundCloudUrl';
 import { Track } from './Track';
 import { Local } from './providers/Local';
 import { AudioUnavailableError, type AudioPurpose, type AudioSource, type CatalogOptions, type SearchOptions } from './providers/types';
@@ -166,16 +167,34 @@ export class Melodicord extends EventEmitter<MusicEvents> {
     async search(query: string, options: SearchOptions = {}): Promise<SearchResults> {
         const signal = this.signal(options.signal);
         signal.throwIfAborted();
-        this.emit('search:start', query);
+        const eventQuery = /soundcloud\.com/i.test(query)
+            ? query.replace(/(?:(?:https?:)?\/\/|(?:[\w.-]+\.)?soundcloud\.com\/)\S+/gi, value => soundCloudLink(value)?.url ?? '[URL]')
+            : query;
+        this.emit('search:start', eventQuery);
         try {
             const results = await tools.run(this.config.tools, () => searchCatalogs(this.providers, query, { ...options, signal },
                 (provider, error) => this.emit('providerError', provider, error)));
-            this.emit('search', query, results);
+            this.emit('search', eventQuery, results);
             this.emit('search:complete', results);
             return results;
         } catch (error) {
             this.emit('search:error', error);
             throw error;
+        }
+    }
+
+    /** Resolve a public SoundCloud permalink or mobile share link to its exact catalog entry. */
+    async resolveUrl(url: string, options: { signal?: AbortSignal } = {}): Promise<ResolvedSoundCloudUrl> {
+        const signal = this.signal(options.signal);
+        const source = this.providers.get('soundcloud');
+        if (!(source instanceof SoundCloud)) throw new ProviderError('UNSUPPORTED', 'resolveUrl', 'SoundCloud URL resolution unavailable.');
+        try {
+            return await this.providers.request(source, abort => source.resolveUrl(url, abort), signal);
+        } catch (error) {
+            if (signal.aborted && !(signal.reason instanceof MelodicordError) && signal.reason?.name !== 'TimeoutError') {
+                throw new MelodicordError('CANCELLED', 'resolveUrl', 'Operation cancelled.', { provider: source.name });
+            }
+            throw failure('resolveUrl', error, source.name);
         }
     }
 
@@ -196,10 +215,10 @@ export class Melodicord extends EventEmitter<MusicEvents> {
 
     private catalog(query: string, options: CatalogOptions, type: 'album' | 'playlist' | 'artist') {
         const text = query.trim().replace(/^(?:soundcloud|sc):\s*/i, '');
-        if (!text || text.length > 500 || /\p{Cc}/u.test(text)) {
+        if (!text || (text.length > 500 && !soundCloudLink(text)) || /\p{Cc}/u.test(text)) {
             throw new ValidationError('INVALID_QUERY', 'catalog', 'Expected a title, artist or public URL.');
         }
-        const name = options.source ?? (/^(?:soundcloud|sc):/i.test(query.trim()) ? 'soundcloud' :
+        const name = options.source ?? (/^(?:soundcloud|sc):/i.test(query.trim()) || soundCloudAddress.test(text) ? 'soundcloud' :
             this.providers.catalogs.find(p => p.capabilities?.includes(type))?.name);
         if (!name) throw new ProviderError('UNSUPPORTED', 'catalog', 'No provider for ' + type + ' search.');
         return { source: this.providers.get(name), text, limit: integer(options.limit ?? 8, 'limit', 1, 1000) };

@@ -78,6 +78,7 @@ export class SoundCloudApi {
                 }
                 throw error;
             }
+            if (body === undefined && path === 'resolve') return;
             if (!body) throw new ApiUnavailable();
             signal.throwIfAborted();
             try { return JSON.parse(body.replaceAll(id, '[redacted]')); }

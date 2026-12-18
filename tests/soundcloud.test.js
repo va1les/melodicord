@@ -366,6 +366,40 @@ function apiFixture(respond, options = {}) {
     return { cloud: new SoundCloud({ ...options, fetch }), calls, fetch };
 }
 
+test('URL resolution checks exact API resources and defers artist uploads and set pages', async t => {
+    const profile = 'https://soundcloud.com/gonegoose';
+    const user = { kind: 'user', id: 8, username: 'Gone Goose', permalink_url: profile };
+    const other = { ...user, id: 9, permalink_url: profile + '-other' };
+    const set = profile + '/sets/long';
+    const { fetch, calls } = apiFixture((path, params) => {
+        if (path === '/users/8/tracks') return Response.json({ collection: [
+            { ...publication, user: other, id: 54321 }, { ...publication, user }
+        ] });
+        assert.equal(path, '/resolve');
+        switch (params.get('url')) {
+            case profile: return Response.json(user);
+            case profile + '-unavailable': return Response.json(other);
+            case set: return Response.json({ id: 99, kind: 'playlist', user, title: 'Long', permalink_url: set,
+                public: true, tracks: Array.from({ length: 501 }, (_, i) => ({ id: i + 1 })) });
+            case url: return Response.json(publication);
+            default: return new Response(null, { status: 404 });
+        }
+    });
+    const client = new Melodicord({ soundCloud: { fetch } });
+    t.after(() => client.dispose());
+    assert.equal((await client.resolveUrl(profile + '/tracks')).artist.id, '8');
+    assert.deepEqual(calls.splice(0), ['/', '/app.js', '/resolve']);
+    assert.equal((await client.resolveUrl(url)).track.id, '12345');
+    const { collection } = await client.resolveUrl(set);
+    assert.equal(collection.trackIds.length, 500);
+    assert.equal(collection.trackIds.at(-1), '500');
+    await assert.rejects(client.resolveUrl(profile + '-unavailable'), { code: 'NOT_FOUND' });
+    await assert.rejects(client.resolveUrl(profile + '/missing'), { code: 'NOT_FOUND' });
+    assert.deepEqual(calls.splice(0), ['/resolve', '/resolve', '/resolve', '/resolve']);
+    assert.deepEqual((await client.artistTracks(profile)).map(track => track.id), ['12345']);
+    assert.deepEqual(calls, ['/users/8/tracks']);
+});
+
 test('JSON catalog shares public client discovery, refreshes once and filters restricted or malformed rows', async () => {
     const { cloud, calls } = apiFixture((path, params, init, generation) => {
         assert.equal(path, '/search/tracks');

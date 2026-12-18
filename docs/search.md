@@ -17,6 +17,47 @@ Use one-based `page` with `limit`, or zero-based `offset`. Limits apply after de
 
 `Matcher.score`, `rank` and `match` use declared version, title, artist, duration, album and ISRC. The automatic match needs 90 points with a 10-point margin. This is a heuristic. Inspect candidate URLs before choosing a recording.
 
+## Public SoundCloud links
+
+Pass one URL to `client.resolveUrl(url, { signal })`. The signal is optional. The result always includes the canonical HTTPS permalink and an exact catalog entry. The `ResolvedSoundCloudUrl` type is exported from both `melodicord` and `melodicord/soundcloud`.
+
+```ts
+import { Melodicord, type ResolvedSoundCloudUrl } from 'melodicord';
+
+async function card(client: Melodicord, url: string, signal?: AbortSignal) {
+    const item: ResolvedSoundCloudUrl = await client.resolveUrl(url, { signal });
+    switch (item.type) {
+        case 'track':
+            return { url: item.url, title: item.track.title, id: item.track.id };
+        case 'artist':
+            return { url: item.url, name: item.artist.name, id: item.artist.id };
+        case 'album':
+            return { url: item.url, album: item.collection.title, tracks: item.collection.trackIds };
+        case 'playlist':
+            return { url: item.url, playlist: item.collection.title, tracks: item.collection.trackIds };
+    }
+}
+```
+
+Both `/owner` and `/owner/tracks` identify the profile. Request uploads with `client.artistTracks(item.url)` when needed. For `/owner/sets/slug`, SoundCloud's album flag determines the type. The collection preserves public IDs in order, including duplicates, within the first 500 entries. Load a page with `client.soundCloud?.collectionPage(item.url, item.type, 0, 10, signal)` after narrowing to an album or playlist. Resolution does no text search, individual song lookups for a set, audio transfer or image download.
+
+Use HTTPS links on `soundcloud.com`, `www.soundcloud.com`, `m.soundcloud.com` or `on.soundcloud.com/<code>`. The SDK removes tracking parameters, fragments and a trailing slash. It follows up to three validated redirects via the configured SoundCloud fetch function. Concurrent callers share the expansion. A successful mapping is cached for 120 seconds per case-sensitive code when the metadata cache is enabled. Direct links skip this step. Track availability is checked again on each subsequent lookup.
+
+Short links also work in `search`, `details`, `searchArtists`, `artistTracks`, `searchAlbums`, `searchPlaylists`, `collection`, `soundCloud.searchCollections` and `soundCloud.collectionPage`. Each method handles the expanded URL as it would the equivalent direct link. For example, searching playlists with an album URL returns an empty list.
+
+Catch `MelodicordError` from `client.resolveUrl()` and inspect `error.code`.
+
+| Code | Meaning |
+| --- | --- |
+| `INVALID_URL` | Invalid or private URL, secret token, credentials, unsafe destination, missing redirect, cycle or too many hops. |
+| `NOT_FOUND` | HTTP 404/410, unavailable resource or metadata that fails the exact public URL check. |
+| `ACCESS_DENIED` | SoundCloud denied the request (HTTP 401/403). |
+| `RATE_LIMIT` | HTTP 429 or an active Retry-After pause shared with other catalog requests. |
+| `TIMEOUT` | The request deadline expired. |
+| `CANCELLED` | The caller cancelled the operation. Other subscribers continue. |
+| `NETWORK_ERROR` | A transport or upstream server failure prevented resolution. |
+| `PROVIDER_UNAVAILABLE` | The SoundCloud provider is disabled or absent. |
+
 ## Albums, playlists and artists
 
 For applications using mixed SoundCloud results, `client.soundCloud.searchCollections(query, signal)` returns `SoundCloudSet[]` with `id`, `type`, `url`, `title`, `artist` and ordered `trackIds` from the first 500 entries. Check that SoundCloud is enabled first. Use `client.soundCloud.collectionPage(url, type, offset, limit, signal)` for up to 12 items from that filtered list. Offset starts at zero. Missing or changed recordings can shorten a page. Use the client-level collection API for strict validation of every entry.

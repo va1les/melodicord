@@ -6,7 +6,7 @@ Each client has independent providers, task queues, cache and storage leases. `i
 const music = new Melodicord({
     tools: { ffmpeg: '/usr/bin/ffmpeg', ffprobe: '/usr/bin/ffprobe', ytDlp: '/usr/local/bin/yt-dlp' },
     storage: { directory: './music', strategy: 'ttl', ttl: 3600000 },
-    downloads: { concurrency: 3, format: 'mp3', retries: 0, timeout: 120000 },
+    downloads: { concurrency: 3, format: 'auto', retries: 0, timeout: 120000 },
     providers: { soundcloud: { priority: 1, interval: 500, timeout: 32000 } },
     audio: { concurrency: 2 },
     cache: { ttl: 60000, maxBytes: 16777216, maxEntries: 128, disabled: ['artwork'] },
@@ -18,11 +18,31 @@ Times are in milliseconds. `soundCloud: false` disables the built-in catalog. Se
 
 ## Optional startup checks
 
-Call `await music.warmup(signal)` during application startup. The result includes `tools` with versions or undefined for unavailable tools, and `api` indicating whether the client prepared public JSON requests. API discovery is shared and stays in memory for eight hours. A disabled or unreachable catalog can return false. Rate limits and cancellation propagate. The checks start short-lived processes and never keep a worker running.
+Call `await music.warmup(signal)` during application startup. The result includes `tools` with versions or undefined for unavailable tools, and `api` indicating whether the client prepared public JSON requests. API discovery is shared. The SDK retains the public client ID in memory for eight hours. An unreferenced timer starts refresh ten minutes before expiration. Requests use the existing ID during refresh. A 401 or 403 triggers one rediscovery attempt. A disabled or unreachable catalog can return false. Rate limits and cancellation propagate. The checks start short-lived processes and never keep a worker running.
 
 On Windows, standalone `yt-dlp.exe` can take 1–3 seconds per launch. In a trusted virtual environment run `python -m pip install yt-dlp`, then configure `soundCloud: { python: 'C:/tools/venv/Scripts/python.exe' }`. This takes precedence over the executable and runs `python -I -m yt_dlp` with isolated imports. A user-site installation may be invisible in isolated mode. On Linux use an interpreter such as `/opt/venv/bin/python`. Supply a path without arguments. Keep interpreter and executable configuration under application control.
 
+The separate yt-dlp process has its own private extractor cache. It stores its own anonymous SoundCloud client ID in `~/.cache/melodicord-yt-dlp-cache` by default. Set `soundCloud.ytDlpCacheDir` to a private absolute path or `false` to disable that cache for disk-free credentials. The SDK never passes its own client ID or signed media URLs to yt-dlp. Use a private, writable user profile and restrict directory access to the bot account.
+
 ## Cache and storage
+
+To reuse public SoundCloud search and metadata after a restart, use a trusted SQLite file in a private directory. The optional adapter requires `node:sqlite`. Use a Node build with this module enabled. The adapter loads live entries on startup and serializes values with `node:v8`. Use one client per database. Only persist data where permitted. Audio, preview paths, artwork bytes, raw transport responses and local file metadata stay out of SQLite.
+
+```js
+import { Melodicord, SqliteCacheAdapter } from 'melodicord';
+
+const adapter = new SqliteCacheAdapter('./catalog.sqlite');
+const sdk = new Melodicord({ cache: { adapter } });
+try {
+    await sdk.warmup();
+    await sdk.search('sc: PHARAOH', { limit: 8 });
+} finally {
+    await sdk.dispose();
+    adapter.close();
+}
+```
+
+Call `sdk.cache.clear()` before disposal to invalidate persisted entries explicitly. The database belongs to the calling application.
 
 The defaults are 2,000 entries and 16 MiB. Search results last ten minutes, metadata lasts thirty minutes, and SoundCloud ID, ISRC and set ID mappings last one day. An explicit `cache.ttl` overrides these defaults. Partial HTML results after a transient failure use a short 60-second lifetime. Reads reject expired entries immediately and a periodic sweep reclaims them.
 

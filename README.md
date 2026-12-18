@@ -6,7 +6,7 @@ Version 2 replaces the original Discord API with a standalone SDK. Projects usin
 
 ## Installation
 
-Use Node.js 22.12 or later. Install FFmpeg and ffprobe for processing, validation and file export. Install [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases) for SoundCloud transfers and fallback search. The SDK does not download tools or change PATH.
+Use Node.js 22.12 or later. Install FFmpeg and ffprobe for processing, validation and file export. Install [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases) for platform downloads and fallback search or streaming. The SDK does not download tools or change PATH.
 
 ```sh
 npm install melodicord@2
@@ -34,6 +34,7 @@ music.on('cache:hit', kind => console.log('Cache hit', kind));
 
 try {
     await music.initialize();
+    await music.warmup();
     const tracks = await music.search('sc: Gone Goose', { limit: 5 });
     for (const track of tracks) console.log(track.title, track.author?.name, track.url);
     const [track] = tracks;
@@ -53,7 +54,36 @@ try {
 }
 ```
 
-Use `format: 'auto'` to keep AAC, MP3 or Opus audio without re-encoding. Check `file.format` for the actual container. The default remains MP3. Only save recordings and images you have permission to use. Availability can change between search and transfer. A public stream alone does not grant redistribution rights. See [SoundCloud behavior](docs/soundcloud.md).
+For bots, use `format: 'auto'` to keep AAC, MP3 or Opus audio without re-encoding. Check `file.format` for the actual container. The default remains MP3. Only save recordings and images you have permission to use. Availability can change between search and transfer. A public stream alone does not grant redistribution rights. See [SoundCloud behavior](docs/soundcloud.md).
+
+## Low-latency playback and previews
+
+These additions are in the development checkout. Keep one client alive across requests and call `await music.warmup()` at bot startup. Call `await music.dispose()` on shutdown. Use a Python virtual environment with `soundCloud.python` on Windows to reduce startup costs for fallback transfers. The native public stream path needs no yt-dlp process.
+
+```js
+const clip = await music.preview(track, { previewFormat: 'auto', signal });
+console.log(clip.path, clip.milliseconds);
+```
+
+This creates a temporary file of up to 30 seconds. The default format is MP3. The `auto` option can remux AAC to M4A. A second request can reuse the file until expiry or disposal. To save a permanent preview with a full download, use `download(track, { preview: true })` as shown above. See [preview lifetime](docs/downloads.md) and [persistent catalog caching](docs/runtime.md).
+
+For an optional custom connection pool, install `undici` in your application. Built-in fetch already reuses connections. The SDK schedules at most eight simultaneous SoundCloud operations per client.
+
+```js
+import { Agent, fetch as uFetch } from 'undici';
+
+const agent = new Agent({ connections: 16, keepAliveTimeout: 30_000 });
+const sdk = new Melodicord({
+    soundCloud: { fetch: (url, init) => uFetch(url, { ...init, dispatcher: agent }) }
+});
+try {
+    await sdk.warmup();
+    // Serve requests with sdk.
+} finally {
+    await sdk.dispose();
+    await agent.close();
+}
+```
 
 ## Browse a catalog
 

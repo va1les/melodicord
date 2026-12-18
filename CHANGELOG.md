@@ -2,8 +2,56 @@
 
 ## Unreleased
 
+### SoundCloud delivery and search, Windows, 2026-12-18
+
+Compared `037fe19` with the code at `2984f29` on Node 24.23.0, FFmpeg 9.1 and yt-dlp 2026.12.12. All live times below are milliseconds. Network and process startup vary.
+
+| Public playback of [Дико, Например](https://soundcloud.com/deaddynastyph/diko-naprimer) | Before | After |
+| --- | ---: | ---: |
+| First byte, median of three | 4072.8 | 423.7 |
+| Stream consumed, median of three | 4962.7 | 630.5 |
+| yt-dlp processes per playback | 1 | 0 |
+
+One client per build, details fetched before timing, same public recording ID and 3,396,268 bytes on every run. Playback data went to a byte counter without file output. The first native request took 700.7 ms to first byte and 1,352.2 ms overall. The two subsequent calls opened zero new CDN connections. An earlier three-run comparison measured 4,293 to 435 ms for first byte and 5,262 to 629 ms for completion.
+
+| Live catalog, PHARAOH | Before ms / HTTP | After ms / HTTP |
+| --- | ---: | ---: |
+| Startup including tool checks | 2066 / 2 | 2008 / 2 |
+| Tracks | 409 / 1 | 449 / 1 |
+| Artists | 623 / 6 | 118 / 1 |
+| Albums | 1107 / 11 | 220 / 1 |
+| Playlists immediately after albums | 1 / 0 | 405 / 1 |
+| Artist uploads | 628 / 8 | 102 / 1 |
+
+Single observations in that order. The old playlist query reused the mixed HTML set search. Separate API endpoints now return each type independently. The top artist was `deaddynastyph`. Page two of a 20-track search returned 20 entries in one request. A separate yt-dlp traffic check on the field recording counted five GETs with an empty private cache and three on repeat, skipping the homepage and script.
+
+| [Field recording – birds](https://soundcloud.com/charlie_grant/field-recording-birds), CC BY, ID 24523095 | Before | After |
+| --- | ---: | ---: |
+| Auto first byte | 4265 | 487 |
+| Temporary preview during auto export | 5030 | 957 |
+| M4A ready | 5891 | 1413 |
+| MP3 first byte | 4161 | 408 |
+| MP3 ready | 8640 | 3903 |
+
+Single run per format with temporary preview, no cover. The new build ran standalone preview before export, so the CDN was already warm. The resulting M4A and MP3 measured 263,648 and 263,663 ms. Title and artist matched the selected track on readback. A separate fresh-client auto run without preview took 1,870 ms including 236 ms after transfer and validation. It used two FFmpeg processes, zero ffprobe, zero yt-dlp and nine media connections for 29 CDN requests. Later segment transfers still frequently exceeded 50 ms.
+
+Standalone MP3 preview requested seven URLs (resolve, media lookup, playlist, initialization, three fragments). A 30-second clip took 1,267 / 808 / 779 ms with preview caching disabled. A separate cached repeat took 0.2 ms and zero HTTP calls. Cold-start latency remains above the one-second target.
+
+Run `npm run build`, `npm test` and `node bench-search.mjs` for offline checks. Set `MELODICORD_NETWORK=1` for live runs. The following commands use an optional separately compiled baseline. The included playback command uses the CC BY field recording and counts bytes without saving them. Its timings will differ from the PHARAOH measurements above. Preview and native export use the same field recording and delete temporary files. Set `MELODICORD_BENCH_FORMAT=auto` for remux timing.
+
+```sh
+node bench-search.mjs 3 ./baseline/dist/index.js --baseline-first --playback
+node bench-search.mjs 1 --artists --albums
+node bench-search.mjs 1 --preview
+node bench-search.mjs 1 --native
+```
+
+HTTP counts cover SDK requests only. A 429 stops the live benchmark. Tool-dependent tests skip when FFmpeg or ffprobe is missing. yt-dlp unit tests simulate the child process. The optional SQLite adapter needs a Node build with `node:sqlite`. See [runtime](docs/runtime.md) and [SoundCloud transport](docs/soundcloud.md).
+
+### Earlier changes
+
 - Public SoundCloud track searches now try JSON first. Set `soundCloud.api` to false for page-based search. Collection reads batch up to 50 missing IDs. HTML readers stop after the hydration script.
-- Search, metadata and identifier lookups have separate cache lifetimes. Download routes share a fresh access check for up to 60 seconds. A native download verifies the selection and transfers in one yt-dlp process.
+- Search, metadata and identifier lookups have separate cache lifetimes. Download routes share a fresh access check for up to 60 seconds. A platform-button download verifies the selection and transfers in one yt-dlp process.
 - Opt in to `format: 'auto'` for compatible codec copies. MP3 remains the default. Each input still receives a full decode. Copied output gets a codec and duration check. Transcodes keep full output validation unless `verifyEncoded: false` is set.
 - Added optional startup checks, an isolated Python launcher, a catalog user agent option and HLS preferences. See [runtime](docs/runtime.md) and [SoundCloud](docs/soundcloud.md).
 

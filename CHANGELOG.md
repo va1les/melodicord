@@ -1,6 +1,12 @@
 # Changes
 
-## Unreleased
+## 2.1.0
+
+- Added native SoundCloud streaming for supported public HLS and progressive formats, standalone 30-second previews and a fallback path for transient failures.
+- Added JSON artist, album and playlist search, profile uploads, track pagination and optional SQLite catalog caching.
+- Added startup warmup, background client refresh, API deadlines and a private yt-dlp cache.
+- Added automatic container selection and validation during transfer. MP3 remains the default output format.
+- See the [API examples](README.md), [preview lifecycle](docs/downloads.md) and [runtime settings](docs/runtime.md).
 
 ### SoundCloud delivery and search, Windows, 2026-12-18
 

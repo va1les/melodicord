@@ -1,3 +1,4 @@
+import { channel } from 'node:diagnostics_channel';
 import childProcess from 'node:child_process';
 import { createReadStream, existsSync } from 'node:fs';
 import fs, { mkdtemp, rm } from 'node:fs/promises';
@@ -52,8 +53,16 @@ function catalog(q) {
     };
 }
 
+const mediaHost = host => host?.endsWith('.media-streaming.soundcloud.cloud') ||
+    (host?.endsWith('.sndcdn.com') && host !== 'a-v2.sndcdn.com');
+const connections = channel('undici:client:connected');
+const connected = ({ connectParams }) => {
+    if (metrics && mediaHost(connectParams.hostname)) metrics.mediaConnections++;
+};
+connections.subscribe(connected);
+
 function reset() {
-    metrics = { calls: 0, api: 0, cdn: 0, failures: 0, htmlBytes: 0, trackBytes: 0, bytes: 0, ffmpeg: 0, ffprobe: 0, decodes: 0, ytDlp: 0 };
+    metrics = { mediaConnections: 0, mediaMs: [], calls: 0, api: 0, cdn: 0, failures: 0, htmlBytes: 0, trackBytes: 0, bytes: 0, ffmpeg: 0, ffprobe: 0, decodes: 0, ytDlp: 0 };
 }
 
 // Count only the SDK's HTTP transport. Child process arguments and URLs stay private.
@@ -62,6 +71,7 @@ async function request(url, init, replay) {
     const m = metrics;
     m.calls++;
     const host = new URL(url).hostname;
+    const start = now();
     if (host === 'api-v2.soundcloud.com') m.api++;
     if (host.endsWith('.sndcdn.com') || host.endsWith('.media-streaming.soundcloud.cloud')) m.cdn++;
     try {
@@ -76,6 +86,7 @@ async function request(url, init, replay) {
                 stream.read = async () => {
                     const chunk = await read();
                     const size = chunk.value?.length ?? 0;
+                    if (chunk.done && mediaHost(host)) m.mediaMs.push(round(now() - start));
                     m.bytes += size;
                     if (url.startsWith('https://soundcloud.com/')) m.htmlBytes += size;
                     if (/^https:\/\/soundcloud\.com\/(?!search\/)[\w-]+\/[\w-]+$/.test(url)) m.trackBytes += size;
@@ -260,6 +271,7 @@ try {
         }
     }
 } finally {
+    connections.unsubscribe(connected);
     childProcess.spawn = original;
     await rm(root, { recursive: true, force: true });
 }

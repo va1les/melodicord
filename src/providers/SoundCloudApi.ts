@@ -1,4 +1,4 @@
-import { ProviderError } from '../Runtime';
+import { ProviderError, sharedRead, type PendingReads } from '../Runtime';
 
 type Row = Record<string, unknown>;
 type Transport = (url: string, signal: AbortSignal) => Promise<string | undefined>;
@@ -13,9 +13,27 @@ function bundle(html: string) {
 /** Access public catalog metadata only. Never persist the anonymous web client ID. */
 export class SoundCloudApi {
     #client?: { id: string; expires: number };
-    #pending?: { controller: AbortController; result: Promise<string>; readers: number };
+    #pending: PendingReads = new Map();
+    #timer?: NodeJS.Timeout;
+    #closed = false;
 
-    constructor(private read: Transport) {}
+    constructor(private read: Transport,
+        private background = (refresh: (signal: AbortSignal) => Promise<string>) => refresh(AbortSignal.timeout(3000))) {}
+
+    dispose() {
+        this.#closed = true;
+        clearTimeout(this.#timer);
+        for (const entry of this.#pending.values()) entry.controller.abort();
+        this.#client = undefined;
+    }
+
+    private schedule() {
+        clearTimeout(this.#timer);
+        if (this.#closed) return;
+        this.#timer = setTimeout(() => {
+            if (!this.#closed) void this.background(signal => this.refresh(signal)).catch(() => {});
+        }, 8 * 3600000 - 600000).unref();
+    }
 
     private async discover(signal: AbortSignal) {
         const html = await this.read('https://soundcloud.com/', signal);
@@ -27,6 +45,7 @@ export class SoundCloudApi {
             if (id) {
                 signal.throwIfAborted();
                 this.#client = { id, expires: Date.now() + 8 * 3600000 };
+                this.schedule();
                 return id;
             }
         }
@@ -36,27 +55,12 @@ export class SoundCloudApi {
     async getClientId(signal: AbortSignal) {
         signal.throwIfAborted();
         if (this.#client && this.#client.expires > Date.now()) return this.#client.id;
-        if (!this.#pending) {
-            const controller = new AbortController();
-            this.#pending = { controller, result: this.discover(controller.signal), readers: 0 };
-        }
-        const entry = this.#pending;
-        entry.readers++;
-        let cancel: () => void;
-        try {
-            return await new Promise<string>((resolve, reject) => {
-                cancel = () => reject(signal.reason);
-                signal.addEventListener('abort', cancel, { once: true });
-                entry.result.then(resolve, reject);
-                if (signal.aborted) cancel();
-            });
-        } finally {
-            signal.removeEventListener('abort', cancel!);
-            if (--entry.readers === 0) {
-                if (this.#pending === entry) this.#pending = undefined;
-                if (signal.aborted) entry.controller.abort();
-            }
-        }
+        return this.refresh(signal);
+    }
+
+    private refresh(signal: AbortSignal) {
+        if (this.#closed) throw new ApiUnavailable();
+        return sharedRead(this.#pending, 'client', signal, abort => this.discover(abort));
     }
 
     private async request(path: string, params: Record<string, string>, signal: AbortSignal): Promise<unknown> {

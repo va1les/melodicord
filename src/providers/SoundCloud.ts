@@ -198,7 +198,13 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         this.apiTimeout = integer(options.apiTimeout ?? 3000, 'soundCloud.apiTimeout', 1, 2147483647);
         this.ytDlp = new YtDlp(options);
         this.requests = new TaskQueue(integer(options.concurrency ?? 8, 'soundCloud.concurrency', 1, 8));
-        if (options.api !== false) this.#api = new SoundCloudApi((url, signal) => this.page(url, signal));
+        if (options.api !== false) this.#api = new SoundCloudApi((url, signal) => this.page(url, signal),
+            refresh => this.requests.add(signal => refresh(AbortSignal.any([signal, AbortSignal.timeout(this.apiTimeout)]))).result);
+    }
+
+    async dispose() {
+        this.#api?.dispose();
+        await this.requests.dispose();
     }
 
     private async apiRead<T>(signal: AbortSignal, read: (api: SoundCloudApi, deadline: AbortSignal) => Promise<T>) {

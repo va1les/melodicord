@@ -1,4 +1,4 @@
-import { serialize } from 'node:v8';
+import { serialize, deserialize } from 'node:v8';
 import { integer } from './Runtime';
 
 export type CacheKind = 'search' | 'metadata' | 'artwork' | 'audio' | 'preview';
@@ -14,6 +14,55 @@ export interface CacheOptions {
     maxEntries?: number;
     disabled?: CacheKind[];
     adapter?: Map<string, CacheEntry>;
+}
+
+/** Optional single-owner disk cache for normalized public SoundCloud catalog data. */
+export class SqliteCacheAdapter extends Map<string, CacheEntry> {
+    private db: import('node:sqlite').DatabaseSync;
+
+    constructor(filename: string) {
+        super();
+        const { DatabaseSync } = require('node:sqlite') as typeof import('node:sqlite');
+        this.db = new DatabaseSync(filename);
+        this.db.exec('CREATE TABLE IF NOT EXISTS melodicord (id TEXT PRIMARY KEY, expires INTEGER, data BLOB)');
+        this.db.prepare('DELETE FROM melodicord WHERE expires <= ?').run(Date.now());
+        for (const row of this.db.prepare('SELECT id, data FROM melodicord ORDER BY rowid').all()) {
+            if (typeof row.id !== 'string' || !(row.data instanceof Uint8Array)) continue;
+            try {
+                const entry: CacheEntry = deserialize(row.data);
+                if (entry.expires > Date.now() && Number.isSafeInteger(entry.size)) super.set(row.id, entry);
+            } catch { this.delete(row.id); }
+        }
+    }
+
+    override set(id: string, entry: CacheEntry) {
+        if (/^(?:search|metadata):(?:soundcloud:|https:\/\/soundcloud\.com\/)/.test(id) &&
+            !/(?:client_id|track_authorization|secret_token|signature=|policy=|media-streaming\.soundcloud\.cloud|\.sndcdn\.com\/[^"]*\?)/i
+                .test(id + JSON.stringify(entry.value))) {
+            this.db.prepare('INSERT OR REPLACE INTO melodicord VALUES (?, ?, ?)').run(id, entry.expires, serialize(entry));
+        }
+        return super.set(id, entry);
+    }
+
+    touch(id: string, entry: CacheEntry) {
+        super.delete(id);
+        super.set(id, entry);
+    }
+
+    override delete(id: string) {
+        this.db.prepare('DELETE FROM melodicord WHERE id = ?').run(id);
+        return super.delete(id);
+    }
+
+    override clear() {
+        this.db.exec('DELETE FROM melodicord');
+        super.clear();
+    }
+
+    close() {
+        this.db.close();
+        super.clear();
+    }
 }
 
 /** LRU store with namespaced entries. TTL values are milliseconds. */
@@ -53,8 +102,11 @@ export class Cache {
         if (!hit) return;
         const id = kind + ':' + key;
         const entry = this.entries.get(id)!;
-        this.entries.delete(id);
-        this.entries.set(id, entry);
+        if (this.entries instanceof SqliteCacheAdapter) this.entries.touch(id, entry);
+        else {
+            this.entries.delete(id);
+            this.entries.set(id, entry);
+        }
         return structuredClone(entry.value) as T;
     }
 
@@ -104,6 +156,11 @@ export class Cache {
         this.timer = undefined;
         this.entries.clear();
         this.bytes = 0;
+    }
+    dispose() {
+        if (!(this.entries instanceof SqliteCacheAdapter)) return this.clear();
+        clearInterval(this.timer);
+        this.timer = undefined;
     }
     /** Evict expired entries. */
     prune() {

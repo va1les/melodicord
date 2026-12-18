@@ -156,7 +156,8 @@ export class Melodicord extends EventEmitter<MusicEvents> {
             else item.destroy();
         }
         this.resources.clear();
-        this.cache.clear();
+        this.cache.dispose();
+        await this.soundCloud?.dispose();
         await Promise.all([this.previewStorage.dispose(), this.storage.dispose()]);
         this.removeAllListeners();
     }

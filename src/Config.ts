@@ -47,7 +47,7 @@ export function configure(options: MelodicordOptions) {
     check(options.cache, 'enabled ttl maxEntries maxBytes disabled adapter', 'cache');
     check(options.audio, 'concurrency', 'audio');
     if (options.soundCloud !== false) check(options.soundCloud,
-        'executable python soundCloudCookies fetch timeout concurrency api ytDlpCacheDir concurrentFragments preferProgressive userAgent', 'soundCloud');
+        'executable python soundCloudCookies fetch timeout apiTimeout concurrency api ytDlpCacheDir concurrentFragments preferProgressive userAgent', 'soundCloud');
     if (options.soundCloud) {
         const { python, userAgent, preferProgressive } = options.soundCloud;
         if ((python !== undefined && (typeof python !== 'string' || !python.trim() || python.includes('\0'))) ||

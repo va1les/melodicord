@@ -23,6 +23,7 @@ test('parallel public transfers isolate and clean native HLS fragments', async t
     t.mock.method(processModule, 'spawn', (file, args, options) => {
         assert.equal(file, resolve('./bin/yt-dlp'));
         const child = fakeProcess();
+        assert.ok(args.includes('--cache-dir') && !args.includes('--no-cache-dir'));
         dirs.push(options.cwd);
         writeFileSync(join(options.cwd, '--Frag1'), 'fragment', { flag: 'wx' });
         queueMicrotask(() => {
@@ -124,7 +125,7 @@ test('yt-dlp SoundCloud runner passes one fixed, bounded search without shell, a
         assert.deepEqual(settings.stdio, ['ignore', 'pipe', 'pipe']);
         assert.deepEqual(args.slice(-2), ['--', 'scsearch20:--config-location "other" & echo nope']);
         for (const flag of ['--ignore-config', '--no-plugin-dirs', '--no-cookies', '--no-cookies-from-browser',
-            '--no-cache-dir', '--no-js-runtimes', '--simulate', '--skip-download', '--flat-playlist', '--dump-single-json']) {
+            '--cache-dir', '--no-js-runtimes', '--simulate', '--skip-download', '--flat-playlist', '--dump-single-json']) {
             assert.ok(args.includes(flag), flag);
         }
         queueMicrotask(() => {
@@ -263,10 +264,11 @@ test('Python mode keeps isolation, applies HLS preferences and cleans the direct
     const { existsSync } = require('node:fs');
     const controller = new AbortController();
     const started = Promise.withResolvers();
-    const yt = new YtDlp({ python: 'python3', concurrentFragments: 4, preferProgressive: true });
+    const yt = new YtDlp({ python: 'python3', ytDlpCacheDir: false, concurrentFragments: 4, preferProgressive: true });
     assert.throws(() => new YtDlp({ concurrentFragments: 9 }), RangeError);
     t.mock.method(processModule, 'spawn', (file, args, settings) => {
         assert.equal(file, 'python3');
+        assert.ok(args.includes('--no-cache-dir') && !args.includes('--cache-dir'));
         assert.equal(settings.shell, false);
         assert.deepEqual(args.slice(0, 4), ['-I', '-m', 'yt_dlp', '--ignore-config']);
         assert.equal(args[args.indexOf('--concurrent-fragments') + 1], '4');

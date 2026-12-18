@@ -599,7 +599,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         }
         if (links.size) return [...links];
         const rows = await searchSoundCloudMetadata(query, { executable: this.options.executable,
-            python: this.options.python, signal, limit });
+            python: this.options.python, ytDlpCacheDir: this.options.ytDlpCacheDir, signal, limit });
         for (const row of rows) {
             const url = permalink(row.webpage_url);
             if (url) links.add(url);

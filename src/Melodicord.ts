@@ -1,13 +1,13 @@
 import { EventEmitter } from 'node:events';
-import { createHash } from 'node:crypto';
-import { mkdir, stat } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, rm, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { Readable } from 'node:stream';
 import { Downloader, reportProgress, type AudioFile, type AudioPreview, type DownloadOptions } from './Downloader';
 import { DownloadDiscovery, type DownloadOffer, DownloadError } from './DownloadDiscovery';
 import { Metadata } from './Metadata';
 import { Matcher } from './Matcher';
-import { formats } from './audio/FFmpeg';
+import { formats, encodePreview } from './audio/FFmpeg';
 import { SoundCloud } from './providers/SoundCloud';
 import { Track } from './Track';
 import { Local } from './providers/Local';
@@ -23,7 +23,7 @@ import { Playlists } from './Playlists';
 import { configure, type MelodicordOptions } from './Config';
 import { searchCatalogs, type SearchResults } from './Search';
 import { Diagnostics, tools } from './audio/Tools';
-import { failure, integer, Logger, MelodicordError, ProviderError, TaskQueue, ValidationError } from './Runtime';
+import { failure, integer, sharedRead, type PendingReads, Logger, MelodicordError, ProviderError, TaskQueue, ValidationError } from './Runtime';
 
 export type { MelodicordOptions, SearchResults };
 export type SavedFile = Awaited<ReturnType<Downloader['exportAudio']>> & {
@@ -72,6 +72,8 @@ export class Melodicord extends EventEmitter<MusicEvents> {
     private readonly controller = new AbortController();
     private readonly lifetime: AbortSignal;
     private readonly resources = new Set<AudioFile | Readable>();
+    private readonly previewStorage: Storage;
+    private readonly previews: PendingReads = new Map();
     private closing?: Promise<void>;
 
     constructor(options: MelodicordOptions = {}) {
@@ -83,6 +85,8 @@ export class Melodicord extends EventEmitter<MusicEvents> {
         this.cache = new Cache(options.cache, (hit, kind) => this.emit(hit ? 'cache:hit' : 'cache:miss', kind));
         this.storage = new Storage(this.config.storage, path => this.emit('file:deleted', path),
             error => this.logger.log('warn', failure('storage.cleanup', error).message));
+        this.previewStorage = new Storage({ directory: this.storage.directory, strategy: 'ttl', ttl: options.storage?.ttl },
+            path => this.emit('file:deleted', path), error => this.logger.log('warn', failure('preview.cleanup', error).message));
         this.files = this.storage.files;
         this.downloader = new Downloader(options.downloadDir, error => this.logger.log('warn', failure('download', error).message));
         this.metadata = new Metadata(options.coverHosts, this.config.tools, this.cache);
@@ -153,7 +157,7 @@ export class Melodicord extends EventEmitter<MusicEvents> {
         }
         this.resources.clear();
         this.cache.clear();
-        await this.storage.dispose();
+        await Promise.all([this.previewStorage.dispose(), this.storage.dispose()]);
         this.removeAllListeners();
     }
 
@@ -341,6 +345,45 @@ export class Melodicord extends EventEmitter<MusicEvents> {
         } finally {
             clearTimeout(timer);
         }
+    }
+
+    /** Create a temporary 30-second clip without exporting the full track. */
+    async preview(track: Track, options: { signal?: AbortSignal; previewFormat?: 'mp3' | 'auto' } = {}): Promise<AudioPreview> {
+        const signal = this.signal(options.signal);
+        signal.throwIfAborted();
+        const source = this.soundCloud;
+        if (!source || !this.audioProviders.includes(source) || track.from !== source.name || !track.id || !track.milliseconds) {
+            throw new AudioUnavailableError('Expected an available SoundCloud track.');
+        }
+        const format = options.previewFormat ?? 'mp3';
+        if (format !== 'auto' && format !== 'mp3') throw new RangeError('Invalid preview format.');
+        const key = JSON.stringify([track.from, track.id, track.url, track.milliseconds, format]);
+        const clip = await sharedRead(this.previews, key, signal, async abort => {
+            const cached = this.cache.get<AudioPreview>(key, 'preview');
+            if (cached && (await stat(cached.path).catch(() => undefined))?.size) return cached;
+            return this.queue.add(job => tools.run(this.config.tools, async () => {
+                const deadline = AbortSignal.any([job, AbortSignal.timeout(this.config.downloads.timeout)]);
+                await this.initialize();
+                const { stream, aac } = await source.previewStream(track, deadline);
+                const copy = aac && format === 'auto';
+                const path = resolve(this.storage.directory, randomUUID() + ' (preview).' + (copy ? 'm4a' : 'mp3'));
+                try {
+                    const result = await encodePreview(stream, path, deadline, copy);
+                    if (result.milliseconds < Math.min(track.milliseconds!, 30000) - 1000) throw new Error('Incomplete preview.');
+                    deadline.throwIfAborted();
+                    await this.previewStorage.manage([path], this.storage.directory);
+                    deadline.throwIfAborted();
+                    this.cache.set(key, result, 'preview', this.previewStorage.options.ttl ?? 3600000);
+                    this.emit('previewReady', track, { ...result });
+                    return result;
+                } catch (error) {
+                    await rm(path, { force: true });
+                    throw error;
+                } finally { stream.destroy(); }
+            }), { signal: abort }).result;
+        });
+        signal.throwIfAborted();
+        return { ...clip };
     }
 
     /** Acquire a temporary resource. Release it after use. */

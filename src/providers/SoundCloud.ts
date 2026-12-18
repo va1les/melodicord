@@ -4,7 +4,7 @@ import { Cache } from '../Cache';
 import { setTimeout as delay } from 'node:timers/promises';
 import { openMedia } from '../audio/HTTP';
 import { Track, type CatalogArtist, type CatalogCollection, type TrackAuthor, type TrackOptions } from '../Track';
-import { failure, integer, ProviderError, TaskQueue, ValidationError } from '../Runtime';
+import { failure, integer, sharedRead, type PendingReads, ProviderError, TaskQueue, ValidationError } from '../Runtime';
 import { AudioUnavailableError, ProtectedStreamError, type AudioLoader, type AudioProvider, type AudioPurpose, type MetadataProvider, type SearchOptions } from './types';
 import { searchSoundCloudMetadata, YtDlp, type YtDlpOptions } from './YtDlpSearch';
 import { ApiUnavailable, SoundCloudApi } from './SoundCloudApi';
@@ -186,7 +186,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
     readonly ytDlp: YtDlp;
     private readonly requests: TaskQueue;
     readonly #api?: SoundCloudApi;
-    private readonly pending = new Map<string, { controller: AbortController; result: Promise<unknown>; readers: number }>();
+    private readonly pending: PendingReads = new Map();
     private retryAt = 0;
     private apiFailures = 0;
     private apiSkipUntil = 0;
@@ -220,32 +220,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
 
     /** Share catalog reads only. The last departing reader cancels the underlying request. */
     private async lookup<T>(key: string, signal: AbortSignal | undefined, read: (abort: AbortSignal) => Promise<T>): Promise<T> {
-        signal?.throwIfAborted();
-        let entry = this.pending.get(key);
-        if (!entry) {
-            const controller = new AbortController();
-            const { result } = this.requests.add(read, { signal: controller.signal });
-            entry = { controller, result, readers: 0 };
-            this.pending.set(key, entry);
-        }
-        entry.readers++;
-        const { result } = entry;
-        let cancel: (() => void) | undefined;
-        try {
-            if (!signal) return await result as T;
-            return await new Promise<T>((resolve, reject) => {
-                cancel = () => reject(signal.reason);
-                signal.addEventListener('abort', cancel, { once: true });
-                result.then(value => resolve(value as T), reject);
-                if (signal.aborted) cancel();
-            });
-        } finally {
-            if (cancel) signal?.removeEventListener('abort', cancel);
-            if (--entry.readers === 0) {
-                this.pending.delete(key);
-                if (signal?.aborted) entry.controller.abort();
-            }
-        }
+        return sharedRead(this.pending, key, signal, abort => this.requests.add(read, { signal: abort }).result);
     }
 
     async warmup(signal: AbortSignal) {
@@ -733,7 +708,29 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         return loaders;
     }
 
-    private nativeStream(data: Row, milliseconds: number, signal: AbortSignal) {
+    async previewStream(track: Track, signal: AbortSignal) {
+        const url = permalink(track.url);
+        if (!url || !track.id || !track.milliseconds || track.from !== this.name || !track.playbackAvailable) {
+            throw new AudioUnavailableError('Missing SoundCloud recording.');
+        }
+        checkStream(track.streamStatus);
+        const data = await this.lookup('direct:' + url, signal, abort => this.info(url, abort));
+        if (!data || String(data.id) !== track.id || data.streamable !== true || data.snipped || data.is_preview) {
+            throw new AudioUnavailableError('Missing, restricted or changed SoundCloud recording.');
+        }
+        checkStream(streamStatus(data));
+        if (this.#api && this.options.native !== false) {
+            try { return await this.nativeStream(data, track.milliseconds, signal, true); }
+            catch (error) {
+                signal.throwIfAborted();
+                if (!canRetryStream(error)) throw error;
+            }
+        }
+        this.checkRate();
+        return { stream: await this.ytDlp.openSoundCloudStream(url, track.id, track.milliseconds, signal), aac: false };
+    }
+
+    private nativeStream(data: Row, milliseconds: number, signal: AbortSignal, preview = false) {
         return openSoundCloud(data, milliseconds, signal, {
             pool: this.requests, fetch: this.options.fetch ?? fetch, timeout: this.options.timeout ?? 10000,
             concurrency: this.options.hlsConcurrency ?? this.options.concurrentFragments ?? 8,
@@ -744,7 +741,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
                 if (!result) throw new ApiUnavailable('SoundCloud media lookup unavailable.');
                 return result.value;
             }
-        });
+        }, preview);
     }
 
     private async stream(track: Track, signal?: AbortSignal, purpose?: AudioPurpose,
@@ -762,7 +759,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
             open: async (abort: AbortSignal) => {
                 this.checkRate();
                 if (mode !== 'legacy' && this.#api && this.options.native !== false) {
-                    try { return await this.nativeStream(data, milliseconds, abort); }
+                    try { return (await this.nativeStream(data, milliseconds, abort)).stream; }
                     catch (error) {
                         abort.throwIfAborted();
                         if (mode === 'native' || !canRetryStream(error)) throw error;

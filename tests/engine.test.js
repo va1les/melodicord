@@ -1,3 +1,4 @@
+const mediaTest = require('./media');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
@@ -100,7 +101,7 @@ test('aborting export during transfer removes the partial file', async t => {
     assert.deepEqual(await readdir(dir), []);
 });
 
-test('a named preview is ready before the transfer ends and survives cleanup', { timeout: 15000 }, async t => {
+mediaTest('a named preview is ready before the transfer ends and survives cleanup', { timeout: 15000 }, async t => {
     const dir = await mkdtemp(join(tmpdir(), 'melodicord-preview-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
     const cache = join(dir, 'cache');
@@ -137,7 +138,7 @@ test('a named preview is ready before the transfer ends and survives cleanup', {
     assert.deepEqual(await readdir(cache), []);
 });
 
-test('SoundCloud export falls back to the same artwork and replaces the old M4A cover', async t => {
+mediaTest('SoundCloud export falls back to the same artwork and replaces the old M4A cover', async t => {
     const dir = await mkdtemp(join(tmpdir(), 'melodicord-cover-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
     const filename = join(dir, 'input.m4a');
@@ -163,7 +164,7 @@ test('SoundCloud export falls back to the same artwork and replaces the old M4A 
     assert.ok(larger.equals(common.picture[0].data));
 });
 
-test('MP3 export preserves the original, tags, cover and permanent file, even across cleanup', async t => {
+mediaTest('MP3 export preserves the original, tags, cover and permanent file, even across cleanup', async t => {
     const dir = await mkdtemp(join(tmpdir(), 'melodicord-mp3-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
     const original = join(dir, 'source.wav');

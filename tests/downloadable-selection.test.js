@@ -1,4 +1,4 @@
-const test = require('node:test');
+const test = require('./media');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { mkdtemp, readdir, readFile, rm } = require('node:fs/promises');

@@ -86,6 +86,17 @@ export class SoundCloudApi {
         return value.filter(row => row && typeof row === 'object' && !Array.isArray(row));
     }
 
+    async streamUrl(target: string, trackId: string, auth: unknown, signal: AbortSignal) {
+        const match = /^https:\/\/api-v2\.soundcloud\.com\/(media\/(?:soundcloud:tracks:)?(\d+)\/[\w-]+\/stream\/(?:hls|progressive))$/.exec(target);
+        if (!match || match[2] !== trackId) throw new ProviderError('INVALID_RESPONSE', 'soundcloud.stream',
+            'Invalid SoundCloud media reference.', { retryable: false });
+        const params: Record<string, string> = {};
+        if (typeof auth === 'string') params.track_authorization = auth;
+        const result = await this.request(match[1]!, params, signal) as Row | null;
+        if (typeof result?.url !== 'string') throw new ApiUnavailable();
+        return result.url;
+    }
+
     async searchTracks(query: string, limit: number, signal: AbortSignal) {
         const result = await this.request('search/tracks', { q: query, limit: String(limit) }, signal);
         return this.rows((result as Row | null)?.collection).slice(0, limit);

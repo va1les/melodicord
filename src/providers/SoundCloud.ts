@@ -1,4 +1,5 @@
 import { Readable } from 'node:stream';
+import { openSoundCloud } from './SoundCloudStream';
 import { Cache } from '../Cache';
 import { setTimeout as delay } from 'node:timers/promises';
 import { openMedia } from '../audio/HTTP';
@@ -14,6 +15,8 @@ export interface SoundCloudOptions extends YtDlpOptions {
     apiTimeout?: number;
     concurrency?: number;
     api?: boolean;
+    native?: boolean;
+    hlsConcurrency?: number;
     userAgent?: string;
 }
 
@@ -124,6 +127,11 @@ function streamStatus(data: Row): TrackOptions['streamStatus'] {
         ? 'candidate' : 'unknown';
 }
 
+export function canRetryStream(error: unknown) {
+    return error instanceof ApiUnavailable || (error instanceof Error && error.name === 'TimeoutError') ||
+        (error instanceof ProviderError && ['NETWORK_ERROR', 'TIMEOUT'].includes(error.code));
+}
+
 function checkStream(status: TrackOptions['streamStatus']) {
     if (status === 'protected') throw new ProtectedStreamError();
     if (status === 'preview') throw new ProviderError('FORMAT_UNAVAILABLE', 'resolveAudio',
@@ -186,6 +194,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
     readonly capabilities = ['search', 'metadata', 'download', 'preview', 'artwork', 'artist', 'album', 'playlist'] as const;
 
     constructor(private readonly options: SoundCloudOptions = {}, private cache = new Cache()) {
+        integer(options.hlsConcurrency ?? 8, 'soundCloud.hlsConcurrency', 1, 8);
         this.apiTimeout = integer(options.apiTimeout ?? 3000, 'soundCloud.apiTimeout', 1, 2147483647);
         this.ytDlp = new YtDlp(options);
         this.requests = new TaskQueue(integer(options.concurrency ?? 8, 'soundCloud.concurrency', 1, 8));
@@ -247,10 +256,19 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         }));
     }
 
-    private async page(url: string, parent?: AbortSignal, untilHydration = false) {
+    private checkRate(response?: Response) {
+        if (response?.status === 429) {
+            const after = response.headers.get('retry-after');
+            const time = after && /^\d+$/.test(after) ? Date.now() + Number(after) * 1000 : Date.parse(after ?? '');
+            this.retryAt = Math.max(this.retryAt, Number.isFinite(time) ? time : Date.now() + 1000);
+        }
         const limited = () => new ProviderError('RATE_LIMIT', 'soundcloud.page', 'Public SoundCloud page HTTP 429.',
             { provider: this.name, retryable: true });
-        if (Date.now() < this.retryAt) throw limited();
+        if (response?.status === 429 || Date.now() < this.retryAt) throw limited();
+    }
+
+    private async page(url: string, parent?: AbortSignal, untilHydration = false) {
+        this.checkRate();
         const deadline = AbortSignal.timeout(this.options.timeout ?? 10_000);
         const signal = parent ? AbortSignal.any([parent,deadline]) : deadline;
         const api = url.startsWith('https://api-v2.soundcloud.com/');
@@ -271,12 +289,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         }
         if (!response.ok || !response.body) {
             await response.body?.cancel();
-            if (response.status === 429) {
-                const after = response.headers.get('retry-after');
-                const time = after && /^\d+$/.test(after) ? Date.now() + Number(after) * 1000 : Date.parse(after ?? '');
-                this.retryAt = Math.max(this.retryAt, Number.isFinite(time) ? time : Date.now() + 1000);
-                throw limited();
-            }
+            this.checkRate(response);
             if (response.status === 401 || response.status === 403) {
                 throw new ProviderError('ACCESS_DENIED', 'soundcloud.page', 'SoundCloud access denied.',
                     { provider: this.name, retryable: false });
@@ -710,14 +723,32 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         }
         if (track.downloadAllowed) loaders.push({ name: 'publisher', resolve: signal => this.publisher(track, signal, read) });
         if (!loaders.length && track.streamStatus === 'preview') checkStream(track.streamStatus);
-        if (track.playbackAvailable && track.streamStatus !== 'protected' && track.streamStatus !== 'preview') loaders.push({
-            name: 'yt-dlp/stream', resolve: (signal, report) => this.stream(track, signal, 'export', report, read)
-        });
+        if (track.playbackAvailable && track.streamStatus !== 'protected' && track.streamStatus !== 'preview') {
+            if (this.#api && this.options.native !== false) loaders.push({
+                name: 'native', resolve: signal => this.stream(track, signal, 'export', undefined, read, 'native')
+            });
+            loaders.push({ name: 'yt-dlp/stream', resolve: (signal, report) =>
+                this.stream(track, signal, 'export', report, read, 'legacy') });
+        }
         return loaders;
     }
 
+    private nativeStream(data: Row, milliseconds: number, signal: AbortSignal) {
+        return openSoundCloud(data, milliseconds, signal, {
+            pool: this.requests, fetch: this.options.fetch ?? fetch, timeout: this.options.timeout ?? 10000,
+            concurrency: this.options.hlsConcurrency ?? this.options.concurrentFragments ?? 8,
+            check: response => this.checkRate(response),
+            sign: async (target, abort) => {
+                const result = await this.apiRead(abort, (api, deadline) =>
+                    api.streamUrl(target, String(data.id), data.track_authorization, deadline));
+                if (!result) throw new ApiUnavailable('SoundCloud media lookup unavailable.');
+                return result.value;
+            }
+        });
+    }
+
     private async stream(track: Track, signal?: AbortSignal, purpose?: AudioPurpose,
-        report?: (message: string) => void, read = this.info.bind(this)) {
+        report?: (message: string) => void, read = this.info.bind(this), mode?: 'legacy' | 'native') {
         const url = permalink(track.url);
         const { id, milliseconds } = track;
         if (!url || !id || !milliseconds || track.from !== this.name) return;
@@ -726,9 +757,19 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         const data = await read(url, signal);
         if (!data || String(data.id) !== id) return;
         checkStream(streamStatus(data));
-        if (data.streamable !== true) return;
+        if (data.streamable !== true || data.snipped === true || data.is_preview === true) return;
         return { source: this.name, id, url, license: tidy(data.license, 50), streamOnly: purpose === 'playback',
-            open: (abort: AbortSignal) => this.ytDlp.openSoundCloudStream(url, id, milliseconds, abort, report) };
+            open: async (abort: AbortSignal) => {
+                this.checkRate();
+                if (mode !== 'legacy' && this.#api && this.options.native !== false) {
+                    try { return await this.nativeStream(data, milliseconds, abort); }
+                    catch (error) {
+                        abort.throwIfAborted();
+                        if (mode === 'native' || !canRetryStream(error)) throw error;
+                    }
+                }
+                return this.ytDlp.openSoundCloudStream(url, id, milliseconds, abort, report);
+            } };
     }
 
     /** Recheck a recording before use. */

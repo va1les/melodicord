@@ -30,9 +30,9 @@ export async function encodeAudio(filename: string, output: string, format: keyo
     if (!copy && format !== 'wav' && format !== 'flac') codec.push('-b:a', bitrate + 'k');
     const child = spawn(binary('ffmpeg'), [
         '-nostdin', '-n', ...input(), '-xerror', '-i', filename, '-map', '0:a:0', '-map_metadata', '-1',
-        '-c:a', ...codec, '-fs', String(maxBytes + 1), output
-    ], { windowsHide: true, signal, stdio: ['ignore', 'ignore', 'pipe'] });
-
+        '-c:a', ...codec, '-progress', 'pipe:1', '-fs', String(maxBytes + 1), output
+    ], { windowsHide: true, signal, stdio: ['ignore', 'pipe', 'pipe'] });
+    const elapsed = progress(child.stdout);
     let message = '';
     let failure: Error | undefined;
     child.stderr.setEncoding('utf8').on('data', chunk => message = (message + chunk).slice(-1024));
@@ -44,25 +44,68 @@ export async function encodeAudio(filename: string, output: string, format: keyo
             else resolve();
         });
     });
+    return elapsed();
+}
+
+function progress(output: Readable) {
+    let tail = '';
+    output.setEncoding('utf8').on('data', chunk => tail = (tail + chunk).slice(-4096));
+    return () => Math.round(Number([...tail.matchAll(/out_time_us=(\d+)/g)].at(-1)?.[1]) / 1000);
+}
+
+/** Decode the first audio stream while bytes are saved. Seek-dependent containers use file validation. */
+export async function inspectTransfer(source: Readable, signal: AbortSignal): Promise<Probe | undefined> {
+    const child = spawn(binary('ffmpeg'), [
+        '-nostdin', '-hide_banner', '-nostats', ...input('pipe'), '-v', 'info', '-xerror', '-i', 'pipe:0',
+        '-map', '0:a:0', '-progress', 'pipe:1', '-f', 'null', '-'
+    ], { windowsHide: true, signal, stdio: 'pipe' });
+    const elapsed = progress(child.stdout);
+    let header = '';
+    child.stderr.setEncoding('utf8').on('data', chunk => {
+        if (header.length < 65536) header += chunk;
+    });
+    let incomplete = false;
+    child.stdin.on('error', () => { incomplete = true; });
+    const done = new Promise<number | null>(resolve => {
+        child.on('error', () => { incomplete = true; });
+        child.once('close', resolve);
+    });
+    source.pipe(child.stdin);
+    const code = await done;
+    source.unpipe(child.stdin);
+    if (incomplete || code !== 0 || !source.readableEnded || !elapsed()) return;
+    const format = /^Input #0, ([\w,]+), from 'pipe:0':/m.exec(header)?.[1];
+    const audio = /^\s*Stream #0:\d+[^:\r\n]*: Audio: (\w+)(.*)$/m.exec(header.split('Stream mapping:')[0]!);
+    const codec = audio?.[1];
+    if (!format || !audio || !codec || !['aac', 'mp3', 'opus'].includes(codec)) return;
+    const description = audio[2]!;
+    return { format, codec, milliseconds: elapsed(), sampleRate: Number(/(\d+) Hz/.exec(description)?.[1]) || undefined,
+        channels: description.includes('stereo') ? 2 : description.includes('mono') ? 1 : undefined,
+        bitrate: Number(/(\d+) kb\/s/.exec(description)?.[1]) || undefined };
 }
 
 /** Probe and decode the entire stream, checking the expected duration in milliseconds. */
 export async function validateAudio(filename: string, expected: number | undefined, signal: AbortSignal) {
-    const info = await probeAudio(filename, signal);
+    const [info, milliseconds] = await Promise.allSettled([probeAudio(filename, signal), decodeDuration(filename, signal)]);
+    signal.throwIfAborted();
+    if (info.status === 'rejected') throw info.reason;
+    if (milliseconds.status === 'rejected') throw milliseconds.reason;
+    const reference = expected || (info.value.format !== 'aac' ? info.value.milliseconds : undefined);
+    return { ...info.value, milliseconds: checkedDuration(milliseconds.value, reference) };
+}
+
+async function decodeDuration(filename: string, signal: AbortSignal) {
     // Container duration can survive a truncated download. Count the decoded timeline as well.
     const child = spawn(binary('ffmpeg'), [
         '-nostdin', ...input(), '-xerror', '-i', filename, '-map', '0:a:0', '-progress', 'pipe:1', '-f', 'null', '-'
     ], { windowsHide: true, signal, stdio: ['ignore', 'pipe', 'ignore'] });
-    let output = '';
-    child.stdout.setEncoding('utf8').on('data', chunk => output = (output + chunk).slice(-4096));
+    const elapsed = progress(child.stdout);
     await new Promise<void>((resolve, reject) => {
         child.once('error', reject);
         child.once('close', code => code === 0 ? resolve() : reject(new Error('Audio decoding failed.')));
     });
     signal.throwIfAborted();
-    const milliseconds = Math.round(Number([...output.matchAll(/out_time_us=(\d+)/g)].at(-1)?.[1]) / 1000);
-    const reference = expected || (info.format !== 'aac' ? info.milliseconds : undefined);
-    return { ...info, milliseconds: checkedDuration(milliseconds, reference) };
+    return elapsed();
 }
 
 export function checkedDuration(milliseconds: number | undefined, reference?: number) {

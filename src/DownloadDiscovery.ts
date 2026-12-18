@@ -1,7 +1,7 @@
 import { rm } from 'node:fs/promises';
 import { MelodicordError, redact } from './Runtime';
 import type { AudioPreview, DownloadAttempt, DownloadOptions } from './Downloader';
-import { validateAudio } from './audio/FFmpeg';
+import { checkedDuration, validateAudio } from './audio/FFmpeg';
 import type { Melodicord, MelodicordOptions } from './Melodicord';
 import { Track } from './Track';
 import { canRetryStream } from './providers/SoundCloud';
@@ -153,7 +153,9 @@ export class DownloadDiscovery {
                     try {
                         if (publication) await publication;
                         else if (notify) report('preview', 'failed', 'Cannot decode a preview from this stream.');
-                        const info = await validateAudio(file.filename, track.milliseconds ?? candidate.milliseconds, signal);
+                        const expected = track.milliseconds ?? candidate.milliseconds;
+                        const info = file.checked && expected ? file.checked : await validateAudio(file.filename, expected, signal);
+                        checkedDuration(info.milliseconds, expected);
                         const source = { source: audio.source, id: audio.id, license: audio.license, url: audio.url };
                         report(loader.name, 'selected', [info.codec, info.milliseconds + ' ms'].join(' '));
                         return { file, source, info, attempts, preview: options.preview === true ? preview : undefined };

@@ -10,7 +10,7 @@ import { Transform } from 'node:stream';
 import type { AudioSource, AudioStream } from './providers/types';
 import type { Track } from './Track';
 import { Metadata, type MetadataOptions } from './Metadata';
-import { checkedDuration, encodeAudio, encodePreview, formats, originalFormat, probeAudio, validateAudio,
+import { checkedDuration, inspectTransfer, encodeAudio, encodePreview, formats, originalFormat, probeAudio, validateAudio,
     type AudioFormatName, type Probe } from './audio/FFmpeg';
 
 export interface AudioPreview {
@@ -59,6 +59,18 @@ export function reportProgress(options: DownloadOptions, stage: Parameters<NonNu
     try { options.onProgress?.(stage); } catch { /* observers must not interrupt an export */ }
 }
 
+async function verifyCopy(path: string, original: Probe, elapsed: number, signal: AbortSignal) {
+    checkedDuration(elapsed, original.milliseconds);
+    const { parseFile } = await import('music-metadata');
+    const { format } = await parseFile(path, { skipCovers: true });
+    signal.throwIfAborted();
+    const codec = format.codec ?? '';
+    const match = original.codec === 'aac' ? /aac|mp4a/i : original.codec === 'opus' ? /opus/i : /layer 3|mp3/i;
+    if (!format.duration || !match.test(codec)) return probeAudio(path, signal);
+    return { ...original, milliseconds: Math.round(format.duration * 1000),
+        bitrate: format.bitrate ? Math.round(format.bitrate / 1000) : original.bitrate };
+}
+
 function outputName(track: Track) {
     const name = [track.author?.name, track.title].filter(Boolean).join(' - ')
         .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim().replace(/^\.+/, '');
@@ -96,12 +108,13 @@ async function saveExport(temporary: string, original: string, base: string, ext
 
 export interface AudioFile {
     filename: string;
+    checked?: Probe;
     release(): Promise<void>;
 }
 
 interface Download {
     controller: AbortController;
-    ready: Promise<string>;
+    ready: Promise<{ filename: string; checked?: Probe }>;
     users: number;
 }
 
@@ -161,8 +174,9 @@ export class Downloader {
         const writeTags = options.metadata ?? format !== 'original';
         try {
             reportProgress(options, 'processing');
+            let elapsed: number | undefined;
             if (format === 'original') await copyFile(file.filename, temporary);
-            else await encodeAudio(file.filename, temporary, format, bitrate, maxBytes, signal, preservedAudio);
+            else elapsed = await encodeAudio(file.filename, temporary, format, bitrate, maxBytes, signal, preservedAudio);
             reportProgress(options, 'processed');
             if (options.cover || options.requireCover) {
                 if (typeof options.cover === 'string' || Buffer.isBuffer(options.cover)) tags.cover = options.cover;
@@ -192,8 +206,10 @@ export class Downloader {
             const { size } = await stat(temporary);
             if (!size || size > maxBytes) throw new Error('Invalid audio size or size limit exceeded.');
             reportProgress(options, 'verifying');
-            const result = preservedAudio || options.verifyEncoded === false
-                ? await probeAudio(temporary, signal) : await validateAudio(temporary, original.milliseconds, signal);
+            const result = preservedAudio && file.checked && elapsed
+                ? await verifyCopy(temporary, original, elapsed, signal)
+                : preservedAudio || options.verifyEncoded === false
+                    ? await probeAudio(temporary, signal) : await validateAudio(temporary, original.milliseconds, signal);
             const milliseconds = checkedDuration(result.milliseconds, original.milliseconds);
             if (preservedAudio && result.codec !== original.codec) throw new Error('Copied audio codec changed.');
             signal.throwIfAborted();
@@ -228,7 +244,7 @@ export class Downloader {
             const notify = purpose === 'export' && onPreview ? (preview: AudioPreview) => {
                 reader = Promise.resolve(onPreview(preview)).catch(error => this.warning?.(error)).finally(() => { reader = undefined; });
             } : undefined;
-            download = { controller, ready: this.save(audio, controller.signal, maxBytes, onTransfer, notify), users: 0 };
+            download = { controller, ready: this.save(audio, controller.signal, maxBytes, onTransfer, notify, purpose === 'export'), users: 0 };
             this.downloads.set(key, download);
         }
 
@@ -242,7 +258,7 @@ export class Downloader {
 
             this.downloads.delete(key);
             entry.controller.abort();
-            const filename = await entry.ready.catch(() => undefined);
+            const { filename } = await entry.ready.catch(() => ({ filename: undefined }));
             if (!filename) return;
             await rm(filename, { force: true });
             if (onPreview && purpose === 'export') {
@@ -254,12 +270,12 @@ export class Downloader {
 
         let onAbort: (() => void) | undefined;
         try {
-            const filename = await new Promise<string>((resolve, reject) => {
+            const saved = await new Promise<Awaited<Download['ready']>>((resolve, reject) => {
                 onAbort = () => reject(signal?.reason);
                 signal?.addEventListener('abort', onAbort, { once: true });
                 entry.ready.then(resolve, reject);
             });
-            return { filename, release };
+            return { ...saved, release };
         } catch (error) {
             await release();
             throw error;
@@ -269,7 +285,7 @@ export class Downloader {
     }
 
     private async save(audio: AudioStream, signal: AbortSignal, maxBytes: number, onTransfer?: DownloadOptions['onTransfer'],
-        onPreview?: DownloadOptions['onPreview']) {
+        onPreview?: DownloadOptions['onPreview'], inspect = false) {
         const filename = join(this.downloadDir, randomUUID());
         const temporary = filename + '.part';
         await mkdir(this.downloadDir, { recursive: true, mode: 0o700 });
@@ -288,6 +304,7 @@ export class Downloader {
                 }
             });
             const stop = new AbortController();
+            const checking = inspect && inspectTransfer(limit, AbortSignal.any([signal, stop.signal])).catch(() => undefined);
             const preview = onPreview && encodePreview(limit, filename + '.preview.mp3', AbortSignal.any([signal, stop.signal]))
                 .then(clip => {
                     if (!signal.aborted && !stop.signal.aborted) return onPreview(clip);
@@ -298,13 +315,13 @@ export class Downloader {
                 stop.abort();
                 throw error;
             } finally {
-                await preview;
+                await Promise.all([preview, checking]);
             }
             signal.throwIfAborted();
             if (hash && hash.digest('hex') !== audio.sha1?.toLowerCase()) throw new Error('Audio checksum mismatch.');
             if (!(await stat(temporary)).size) throw new Error('Empty audio stream.');
             await rename(temporary, filename);
-            return filename;
+            return { filename, checked: checking ? await checking : undefined };
         } catch (error) {
             await rm(temporary, { force: true });
             if (onPreview) await rm(filename + '.preview.mp3', { force: true });

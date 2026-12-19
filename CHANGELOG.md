@@ -1,5 +1,15 @@
 # Changes
 
+## 2.3.0
+
+- Added [`waveform()`](docs/metadata.md#waveform) and `Track.waveform`: normalized loudness peaks from the public SoundCloud waveform, for progress bars and visualisers.
+- Added [`warmupCatalog()`](docs/runtime.md#warmup), which prepares the catalog without starting ffmpeg, ffprobe or yt-dlp. On Windows it is ready in under a second instead of about 4 seconds.
+- `SqliteCacheAdapter` commits queued writes in one transaction per event-loop turn and uses WAL. Ten searches of 50 tracks blocked the event loop for up to 679 ms before and 17 ms after; the same searches took 6.5 s before and 2.2 s after.
+- A JSON catalog response with an unexpected schema now falls back to the HTML pages instead of failing the search.
+- After three API failures the client still suspends the JSON catalog for five minutes, but lets one probe through every 30 seconds and resumes as soon as it succeeds.
+- Downloads that cannot fit `maxBytes` even at 64 kbit/s (or at the requested MP3 bitrate) fail at once with `SIZE_LIMIT` instead of after the transfer. Transfers that exceed the limit also report `SIZE_LIMIT`.
+- A failed or cancelled export no longer leaves the published preview file in the output directory.
+
 ## 2.2.0
 
 - Added [`resolveUrl()`](docs/search.md#public-soundcloud-links) and the `ResolvedSoundCloudUrl` type for public SoundCloud tracks, artists, albums and playlists.

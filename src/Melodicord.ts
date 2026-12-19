@@ -138,6 +138,33 @@ export class Melodicord extends EventEmitter<MusicEvents> {
         return { tools, api };
     }
 
+    /** Prepare public catalog access only: no tool processes, so it is ready in well under a second. */
+    async warmupCatalog(signal?: AbortSignal) {
+        const abort = this.signal(signal);
+        abort.throwIfAborted();
+        const api = this.soundCloud && this.providers.catalogs.includes(this.soundCloud) ? await this.soundCloud.warmup(abort) : false;
+        abort.throwIfAborted();
+        return api;
+    }
+
+    /**
+     * Loudness peaks (0–1, loudest = 1) from SoundCloud's public waveform: `points` buckets across the
+     * whole track, for progress bars or visualisers. Returns an empty list when no waveform exists.
+     */
+    async waveform(input: Track | string, options: { points?: number; signal?: AbortSignal } = {}): Promise<number[]> {
+        const points = integer(options.points ?? 200, 'points', 8, 1000);
+        const signal = this.signal(options.signal);
+        if (!this.soundCloud) return [];
+        const track = typeof input === 'string' ? { url: input } : input;
+        try {
+            return await this.soundCloud.waveform(track, points, signal) ?? [];
+        } catch (error) {
+            signal.throwIfAborted();
+            this.logger.log('warn', error instanceof MelodicordError ? error.code : 'WAVEFORM_FAILED');
+            return [];
+        }
+    }
+
     /** Inspect this instance without modifying the environment. */
     async health() {
         return { tools: await this.diagnostics.check(this.lifetime), providers: this.providers.list(),
@@ -504,6 +531,12 @@ export class Melodicord extends EventEmitter<MusicEvents> {
         for (const ms of [timeout, options.transferTimeout ?? 60000]) {
             if (!Number.isSafeInteger(ms) || ms < 1 || ms > 2147483647) throw new RangeError('Invalid timeout.');
         }
+        // Refuse at once when even the leanest stream (64 kbit/s) or the requested MP3 cannot fit.
+        const seconds = (track.milliseconds ?? 0) / 1000, limit = options.maxBytes ?? 100 * 1024 * 1024;
+        if (seconds * (format === 'mp3' ? bitrate * 125 * 0.95 : 8000) > limit) {
+            throw new MelodicordError('SIZE_LIMIT', 'download', 'The recording is too long for the size limit.',
+                { retryable: false, hint: 'Raise maxBytes for long mixes.' });
+        }
         const deadline = AbortSignal.timeout(timeout);
         const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
         const { file, source, info, attempts, preview } = await this.discovery.obtain(track, options, signal, blocked);
@@ -514,6 +547,10 @@ export class Melodicord extends EventEmitter<MusicEvents> {
             reportProgress(options, 'downloaded');
             const result = await this.downloader.exportAudio(file, selected, this.metadata, options, signal, info);
             return { ...result, attempts, preview };
+        } catch (error) {
+            // A failed or cancelled export must not leave the published preview behind.
+            if (preview && options.preview === true) await rm(preview.path, { force: true }).catch(() => {});
+            throw error;
         } finally {
             await file.release();
         }

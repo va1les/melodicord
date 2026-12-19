@@ -18,6 +18,9 @@ Times are in milliseconds. `soundCloud: false` disables the built-in catalog. Se
 
 ## Optional startup checks
 
+<a id="warmup"></a>
+Call `await music.warmupCatalog(signal)` when startup time matters. It prepares only the public JSON catalog and returns whether it is ready, without starting ffmpeg, ffprobe or yt-dlp. Check tools later with `music.health()`, for example in the background after the bot starts.
+
 Call `await music.warmup(signal)` during application startup. The result includes `tools` with versions or undefined for unavailable tools, and `api` indicating whether the client prepared public JSON requests. API discovery is shared. The SDK retains the public client ID in memory for eight hours. An unreferenced timer starts refresh ten minutes before expiration. Requests use the existing ID during refresh. A 401 or 403 triggers one rediscovery attempt. A disabled or unreachable catalog can return false. Rate limits and cancellation propagate. The checks start short-lived processes and never keep a worker running.
 
 On Windows, standalone `yt-dlp.exe` can take 1–3 seconds per launch. In a trusted virtual environment run `python -m pip install yt-dlp`, then configure `soundCloud: { python: 'C:/tools/venv/Scripts/python.exe' }`. This takes precedence over the executable and runs `python -I -m yt_dlp` with isolated imports. A user-site installation may be invisible in isolated mode. On Linux use an interpreter such as `/opt/venv/bin/python`. Supply a path without arguments. Keep interpreter and executable configuration under application control.

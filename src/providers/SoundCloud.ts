@@ -87,6 +87,25 @@ function artistFile(data: Row) {
     return urls.size === 1 ? urls.values().next().value : undefined;
 }
 
+/** The public loudness profile SoundCloud draws under every track. */
+function waveformLink(value: unknown) {
+    return typeof value === 'string' && /^https:\/\/wave\.sndcdn\.com\/[\w-]{4,64}_m\.json$/.test(value) ? value : undefined;
+}
+
+/** Max-pool loudness samples into `points` buckets, scaled so the loudest bucket is 1. */
+export function peaks(samples: readonly number[], points: number) {
+    if (!samples.length) return [];
+    const size = Math.min(points, samples.length);
+    const out = Array.from({ length: size }, (_, i) => {
+        let top = 0;
+        const end = Math.max(Math.floor(((i + 1) * samples.length) / size), Math.floor((i * samples.length) / size) + 1);
+        for (let j = Math.floor((i * samples.length) / size); j < end; j++) top = Math.max(top, samples[j] ?? 0);
+        return top;
+    });
+    const loudest = Math.max(...out);
+    return loudest > 0 ? out.map(v => Math.round((v / loudest) * 1000) / 1000) : out;
+}
+
 function cover(value: unknown) {
     if (typeof value !== 'string') return;
     try {
@@ -194,6 +213,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
     private retryAt = 0;
     private apiFailures = 0;
     private apiSkipUntil = 0;
+    private apiProbeAt = 0;
     private readonly apiTimeout: number;
     readonly capabilities = ['search', 'metadata', 'download', 'preview', 'artwork', 'artist', 'album', 'playlist'] as const;
 
@@ -213,18 +233,28 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
 
     private async apiRead<T>(signal: AbortSignal, read: (api: SoundCloudApi, deadline: AbortSignal) => Promise<T>) {
         signal.throwIfAborted();
-        if (!this.#api || Date.now() < this.apiSkipUntil) return;
+        if (!this.#api) return;
+        if (Date.now() < this.apiSkipUntil) {
+            // Half-open: while suspended, let one request through every 30 seconds to notice recovery.
+            if (Date.now() < this.apiProbeAt) return;
+            this.apiProbeAt = Date.now() + 30000;
+        }
         const deadline = AbortSignal.any([signal, AbortSignal.timeout(this.apiTimeout)]);
         try {
             const value = await read(this.#api, deadline);
             deadline.throwIfAborted();
-            this.apiFailures = this.apiSkipUntil = 0;
+            this.apiFailures = this.apiSkipUntil = this.apiProbeAt = 0;
             return { value };
         } catch (error) {
             signal.throwIfAborted();
-            if (!(error instanceof ApiUnavailable || (error as Error).name === 'TimeoutError' ||
+            // A changed or broken JSON schema degrades to the HTML pages instead of failing the search.
+            const schema = error instanceof ProviderError && error.code === 'INVALID_RESPONSE' && error.operation === 'soundcloud.api';
+            if (!(schema || error instanceof ApiUnavailable || (error as Error).name === 'TimeoutError' ||
                 (error instanceof ProviderError && ['ACCESS_DENIED', 'NETWORK_ERROR', 'TIMEOUT'].includes(error.code)))) throw error;
-            if (++this.apiFailures >= 3) this.apiSkipUntil = Date.now() + 300000;
+            if (++this.apiFailures >= 3) {
+                this.apiSkipUntil = Date.now() + 300000;
+                this.apiProbeAt = Date.now() + 30000;
+            }
         }
     }
 
@@ -417,6 +447,7 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
             isrc: /^[A-Z0-9]{12}$/i.test(isrc) ? isrc : undefined,
             releaseDate: date(data.release_date),
             downloadAllowed: Boolean(file), downloadFormat: file?.ext, playbackAvailable: data.streamable === true, streamStatus: status,
+            waveform: waveformLink(data.waveform_url),
             downloadAccess: file ? 'publisher-file' : native ? 'platform-button' : !milliseconds ? 'unavailable'
                 : status === 'candidate' ? 'public-stream' : status === 'unknown' && data.streamable === true ? undefined : 'unavailable',
             audio: file ? { source: this.name, id, license, url } : undefined };
@@ -642,6 +673,37 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
     }
 
     /** Read a page of the public track IDs returned by the mixed set search. */
+    /**
+     * Loudness peaks (0–1) from the track's public waveform. Resolves the track page when the
+     * caller's Track predates the waveform field. Returns undefined when SoundCloud has none.
+     */
+    async waveform(track: { url?: string; waveform?: string }, points: number, signal: AbortSignal) {
+        let link = waveformLink(track.waveform);
+        const page = !link && track.url ? permalink(track.url, 'track') : undefined;
+        if (page) link = waveformLink((await this.catalogTrack(page, signal))?.waveform);
+        if (!link) return;
+        const key = 'soundcloud:waveform:' + link;
+        let samples = this.cache.get<number[]>(key);
+        if (!samples) {
+            samples = await this.lookup(key, signal, async abort => {
+                const response = await (this.options.fetch ?? fetch)(link, {
+                    method: 'GET', redirect: 'error', headers: { accept: 'application/json' },
+                    signal: AbortSignal.any([abort, AbortSignal.timeout(this.apiTimeout)]),
+                });
+                if (!response.ok) return;
+                const text = await response.text();
+                if (text.length > 262144) return;
+                const data = obj(JSON.parse(text));
+                const height = Number(data.height) > 0 ? Number(data.height) : 140;
+                if (!Array.isArray(data.samples) || !data.samples.length || data.samples.length > 20000) return;
+                // Keep a compact copy: 1000 buckets resolve about a fifth of a second in a typical song.
+                return peaks(data.samples.map(v => Math.min(1, Math.max(0, Number(v) / height || 0))), 1000);
+            });
+            if (samples) this.cache.set(key, samples);
+        }
+        return samples && peaks(samples, points);
+    }
+
     async collectionPage(url: string, type: 'album' | 'playlist', offset: number, limit: number,
         signal: AbortSignal = new AbortController().signal) {
         integer(offset, 'offset', 0);

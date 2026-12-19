@@ -8,6 +8,9 @@ import { join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import type { AudioSource, AudioStream } from './providers/types';
+import { MelodicordError as SizeError } from './Runtime';
+
+const tooLarge = () => new SizeError('SIZE_LIMIT', 'download', 'Audio exceeds size limit.', { retryable: false });
 import type { Track } from './Track';
 import { Metadata, type MetadataOptions } from './Metadata';
 import { checkedDuration, inspectTransfer, encodeAudio, encodePreview, formats, originalFormat, probeAudio, validateAudio,
@@ -231,7 +234,7 @@ export class Downloader {
             const filename = resolve(audio.filename);
             const info = await stat(filename);
             if (!info.isFile()) throw new Error('Expected an audio file.');
-            if (purpose === 'export' && info.size > maxBytes) throw new Error('Audio exceeds size limit.');
+            if (purpose === 'export' && info.size > maxBytes) throw tooLarge();
             return { filename, async release() {} };
         }
 
@@ -300,7 +303,7 @@ export class Downloader {
                     size += chunk.length;
                     hash?.update(chunk);
                     try { onTransfer?.(size); } catch { /* observer */ }
-                    done(size > maxBytes ? new Error('Audio exceeds size limit.') : null, chunk);
+                    done(size > maxBytes ? tooLarge() : null, chunk);
                 }
             });
             const stop = new AbortController();

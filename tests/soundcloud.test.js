@@ -422,7 +422,7 @@ test('JSON catalog shares public client discovery, refreshes once and filters re
     assert.equal(calls.at(-1), '/search/tracks');
 });
 
-test('empty JSON stays empty, malformed schemas fail and transient server errors use HTML', async () => {
+test('empty JSON stays empty, malformed schemas and transient server errors use HTML', async () => {
     const { cloud, calls } = apiFixture((path, params) => {
         if (path === '/search/tracks') {
             if (params.get('q') === 'empty') return Response.json({ collection: [] });
@@ -434,10 +434,11 @@ test('empty JSON stays empty, malformed schemas fail and transient server errors
         return html(publication);
     });
     assert.deepEqual(await cloud.search('empty'), []);
-    await assert.rejects(cloud.search('invalid'), { code: 'INVALID_RESPONSE' });
-    assert.equal(calls.length, 4);
-    assert.equal((await cloud.search('fallback'))[0].id, '12345');
+    assert.equal(calls.length, 3);
+    assert.equal((await cloud.search('invalid'))[0].id, '12345');
     assert.deepEqual(calls.slice(-3), ['/search/tracks', '/search/sounds', '/gonegoose/obviously']);
+    assert.equal((await cloud.search('fallback'))[0].id, '12345');
+    assert.deepEqual(calls.slice(-2), ['/search/tracks', '/search/sounds']);
 });
 
 test('one download shares a resolve snapshot across routes but rechecks expired publisher grants', async t => {
@@ -521,7 +522,7 @@ test('one page of a collection excludes API substitutions without resolving the 
     await assert.rejects(cloud.collection(link, 'playlist', AbortSignal.timeout(1000), 2, 1), { code: 'INCOMPLETE_COLLECTION' });
 });
 
-test('API deadlines fall back to HTML and three failures suspend requests for five minutes', async t => {
+test('API deadlines fall back to HTML, three failures suspend the API and a probe every 30 s restores it', async t => {
     let now = Date.now(), attempts = 0;
     t.mock.method(Date, 'now', () => now);
     const keepAlive = setTimeout(() => {}, 5000);
@@ -536,9 +537,14 @@ test('API deadlines fall back to HTML and three failures suspend requests for fi
     }, { apiTimeout: 20 });
     for (let n = 0; n < 4; n++) assert.equal((await cloud.search('timeout ' + n))[0].id, '12345');
     assert.equal(attempts, 3);
-    now += 300001;
-    assert.deepEqual(await cloud.search('recovered'), []);
+    now += 29000;
+    assert.equal((await cloud.search('still suspended'))[0].id, '12345');
+    assert.equal(attempts, 3);
+    now += 1001;
+    assert.deepEqual(await cloud.search('probe'), []);
     assert.equal(attempts, 4);
+    assert.deepEqual(await cloud.search('recovered'), []);
+    assert.equal(attempts, 5);
 });
 
 const manifest = '#EXTM3U\n#EXT-X-MAP:URI="init"\n' +
@@ -721,4 +727,68 @@ test('public client refresh keeps serving the current ID until discovery finishe
     api.dispose();
     t.mock.timers.tick(8 * 3600000);
     assert.equal(count, 2);
+});
+
+test('waveform reads the public loudness profile once, pools it and resolves older tracks by URL', async () => {
+    const wave = 'https://wave.sndcdn.com/abcd1234_m.json';
+    let waves = 0;
+    const { cloud } = apiFixture(path => {
+        if (path === '/resolve') return Response.json({ ...publication, streamable: true, waveform_url: wave });
+        if (path === '/abcd1234_m.json') {
+            waves++;
+            return Response.json({ width: 8, height: 100, samples: [10, 50, 20, 100, 0, 30, 60, 40] });
+        }
+        return new Response(null, { status: 404 });
+    });
+    const signal = AbortSignal.timeout(5000);
+    assert.deepEqual(await cloud.waveform({ waveform: wave }, 4, signal), [0.5, 1, 0.3, 0.6]);
+    assert.deepEqual(await cloud.waveform({ url }, 2, signal), [1, 0.6]);
+    assert.equal(waves, 1);
+    assert.equal(await cloud.waveform({ waveform: 'https://wave.sndcdn.com.evil.test/abcd_m.json' }, 4, signal), undefined);
+    const sdk = new Melodicord({ soundCloud: { fetch: async () => new Response('nope', { status: 500 }) } });
+    try {
+        assert.deepEqual(await sdk.waveform(new Track({ from: 'soundcloud', id: '1', title: 'Song', waveform: wave })), []);
+        assert.equal(new Track({ from: 'soundcloud', title: 'Song', waveform: wave }).toJSON().waveform, wave);
+    } finally {
+        await sdk.dispose();
+    }
+});
+
+test('downloads too long for the size limit fail at once with SIZE_LIMIT', async t => {
+    const fs = require('node:fs/promises');
+    const directory = await fs.mkdtemp(require('node:path').join(require('node:os').tmpdir(), 'sc-size-'));
+    t.after(() => fs.rm(directory, { force: true, recursive: true }));
+    let requests = 0;
+    const sdk = new Melodicord({ soundCloud: { fetch: async () => { requests++; return new Response(null, { status: 500 }); } } });
+    try {
+        const mix = new Track({ from: 'soundcloud', id: '7', title: 'Mix', url, milliseconds: 3 * 3600000,
+            playbackAvailable: true, streamStatus: 'candidate', downloadAccess: 'public-stream' });
+        await assert.rejects(sdk.download(mix, { output: directory, format: 'auto', maxBytes: 49000000, retries: 0 }),
+            { code: 'SIZE_LIMIT' });
+        assert.equal(requests, 0);
+    } finally {
+        await sdk.dispose();
+    }
+});
+
+test('SQLite writes are batched into one transaction per turn and flushed on close', async t => {
+    if (!process.getBuiltinModule('node:sqlite')) return t.skip('node:sqlite unavailable');
+    const { SqliteCacheAdapter } = require('melodicord');
+    const fs = require('node:fs/promises');
+    const path = require('node:path');
+    const directory = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'sc-batch-'));
+    t.after(() => fs.rm(directory, { force: true, recursive: true }));
+    const file = path.join(directory, 'catalog.sqlite');
+    const adapter = new SqliteCacheAdapter(file);
+    const entry = { value: { title: 'x' }, expires: Date.now() + 60000, size: 10 };
+    for (let i = 0; i < 300; i++) adapter.set('metadata:soundcloud:track:' + i, entry);
+    adapter.delete('metadata:soundcloud:track:0');
+    adapter.close();
+    const reopened = new SqliteCacheAdapter(file);
+    try {
+        assert.equal(reopened.size, 299);
+        assert.ok(!reopened.has('metadata:soundcloud:track:0'));
+    } finally {
+        reopened.close();
+    }
 });

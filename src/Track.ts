@@ -73,6 +73,8 @@ export interface TrackOptions {
     license?: string;
     playbackAvailable?: boolean;
     streamStatus?: 'candidate' | 'unknown' | 'protected' | 'preview' | 'unavailable';
+    /** Public loudness profile (wave.sndcdn.com JSON). Use Melodicord.waveform() to read it. */
+    waveform?: string;
     downloadAllowed?: boolean;
     downloadFormat?: string;
     downloadAccess?: 'publisher-file' | 'platform-button' | 'public-stream' | 'unavailable';
@@ -123,6 +125,7 @@ export class Track implements TrackOptions {
     readonly license?: string;
     readonly playbackAvailable?: boolean;
     readonly streamStatus?: TrackOptions['streamStatus'];
+    readonly waveform?: string;
     readonly downloadAllowed?: boolean;
     readonly downloadFormat?: string;
     readonly downloadAccess?: TrackOptions['downloadAccess'];
@@ -167,6 +170,7 @@ export class Track implements TrackOptions {
         this.license = options.license;
         this.playbackAvailable = options.playbackAvailable;
         this.streamStatus = options.streamStatus;
+        this.waveform = options.waveform;
         this.downloadAllowed = options.downloadAllowed;
         this.downloadFormat = options.downloadFormat;
         this.downloadAccess = options.downloadAccess;
@@ -214,7 +218,7 @@ export class Track implements TrackOptions {
             genres: this.genres, tags: this.tags, description: this.description, explicit: this.explicit,
             label: this.label, composers: this.composers, copyright: this.copyright, bpm: this.bpm,
             license: this.license, stats: this.stats, playbackAvailable: this.playbackAvailable, streamStatus: this.streamStatus,
-            downloadAllowed: this.downloadAllowed, downloadAccess: this.downloadAccess,
+            waveform: this.waveform, downloadAllowed: this.downloadAllowed, downloadAccess: this.downloadAccess,
             downloadFormat: this.downloadFormat, audioSource: this.audio?.source
         };
     }

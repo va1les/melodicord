@@ -16,15 +16,28 @@ export interface CacheOptions {
     adapter?: Map<string, CacheEntry>;
 }
 
-/** Optional single-owner disk cache for normalized public SoundCloud catalog data. */
+/**
+ * Optional single-owner disk cache for normalized public SoundCloud catalog data.
+ * Writes are queued and committed in one transaction per event-loop turn, so a search
+ * that caches a hundred rows costs one commit instead of a hundred synchronous ones.
+ */
 export class SqliteCacheAdapter extends Map<string, CacheEntry> {
     private db: import('node:sqlite').DatabaseSync;
+    private upsert: import('node:sqlite').StatementSync;
+    private remove: import('node:sqlite').StatementSync;
+    private pending = new Map<string, CacheEntry | null>();
+    private flushing?: NodeJS.Immediate;
+    private closed = false;
 
     constructor(filename: string) {
         super();
         const { DatabaseSync } = require('node:sqlite') as typeof import('node:sqlite');
         this.db = new DatabaseSync(filename);
+        try { this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL'); }
+        catch { /* Some file systems cannot hold a WAL; the default journal still works. */ }
         this.db.exec('CREATE TABLE IF NOT EXISTS melodicord (id TEXT PRIMARY KEY, expires INTEGER, data BLOB)');
+        this.upsert = this.db.prepare('INSERT OR REPLACE INTO melodicord VALUES (?, ?, ?)');
+        this.remove = this.db.prepare('DELETE FROM melodicord WHERE id = ?');
         this.db.prepare('DELETE FROM melodicord WHERE expires <= ?').run(Date.now());
         for (const row of this.db.prepare('SELECT id, data FROM melodicord ORDER BY rowid').all()) {
             if (typeof row.id !== 'string' || !(row.data instanceof Uint8Array)) continue;
@@ -33,13 +46,14 @@ export class SqliteCacheAdapter extends Map<string, CacheEntry> {
                 if (entry.expires > Date.now() && Number.isSafeInteger(entry.size)) super.set(row.id, entry);
             } catch { this.delete(row.id); }
         }
+        this.flush();
     }
 
     override set(id: string, entry: CacheEntry) {
         if (/^(?:search|metadata):(?:soundcloud:|https:\/\/soundcloud\.com\/)/.test(id) &&
             !/(?:client_id|track_authorization|secret_token|signature=|policy=|media-streaming\.soundcloud\.cloud|\.sndcdn\.com\/[^"]*\?)/i
                 .test(id + JSON.stringify(entry.value))) {
-            this.db.prepare('INSERT OR REPLACE INTO melodicord VALUES (?, ?, ?)').run(id, entry.expires, serialize(entry));
+            this.queue(id, entry);
         }
         return super.set(id, entry);
     }
@@ -50,18 +64,47 @@ export class SqliteCacheAdapter extends Map<string, CacheEntry> {
     }
 
     override delete(id: string) {
-        this.db.prepare('DELETE FROM melodicord WHERE id = ?').run(id);
+        this.queue(id, null);
         return super.delete(id);
     }
 
     override clear() {
+        this.pending.clear();
         this.db.exec('DELETE FROM melodicord');
         super.clear();
     }
 
+    /** Commit queued writes now. Called automatically on the next turn of the event loop. */
+    flush() {
+        if (this.flushing) clearImmediate(this.flushing);
+        this.flushing = undefined;
+        if (!this.pending.size || this.closed) return;
+        const rows = [...this.pending];
+        this.pending.clear();
+        this.db.exec('BEGIN');
+        try {
+            for (const [id, entry] of rows) {
+                if (entry) this.upsert.run(id, entry.expires, serialize(entry));
+                else this.remove.run(id);
+            }
+            this.db.exec('COMMIT');
+        } catch {
+            // A cache may lose a batch; it must never take the process down.
+            try { this.db.exec('ROLLBACK'); } catch { /* already rolled back */ }
+        }
+    }
+
     close() {
+        this.flush();
+        this.closed = true;
         this.db.close();
         super.clear();
+    }
+
+    private queue(id: string, entry: CacheEntry | null) {
+        this.pending.set(id, entry);
+        if (this.pending.size >= 512) this.flush();
+        else this.flushing ??= setImmediate(() => this.flush()).unref();
     }
 }
 

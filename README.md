@@ -16,7 +16,7 @@ TypeScript users should install `@types/node`. Named ESM imports and CommonJS `r
 
 On Windows use `npm.cmd` if PowerShell blocks npm.ps1. Run `npm run diagnose` or `npm run demo -- --preview` in the checkout. The demo reads an optional [.env](https://github.com/va1les/melodicord/blob/dev/v2/.env.example). The library does not load it. Enter a query or a public permalink, choose a track by number and check the output path. No player starts.
 
-Starting with version 2.1, call `await music.warmup(signal)` at startup to check tools and prepare the public catalog. On Windows the standalone yt-dlp executable can take 1–3 seconds to start. Installing with `python -m pip install yt-dlp` in a virtual environment and setting `soundCloud.python` to that interpreter can reduce startup time. See [runtime options](docs/runtime.md).
+Starting with version 2.1, call `await music.warmup(signal)` at startup to check tools and prepare the public catalog. Since 2.3, `await music.warmupCatalog(signal)` prepares only the catalog and skips the tool checks. On Windows the standalone yt-dlp executable can take 1–3 seconds to start. Installing with `python -m pip install yt-dlp` in a virtual environment and setting `soundCloud.python` to that interpreter can reduce startup time. See [runtime options](docs/runtime.md).
 
 ## Quick start
 

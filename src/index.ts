@@ -1,4 +1,4 @@
-export { Melodicord, type MelodicordOptions, type SearchResults, type SavedFile, type MusicEvents } from './Melodicord';
+export { Melodicord, type MelodicordOptions, type SearchResults, type SavedFile, type MusicEvents, type PlaybackStream } from './Melodicord';
 export type { DownloadOffer, DownloadableResult, DownloadableResults } from './DownloadDiscovery';
 export { DownloadError } from './DownloadDiscovery';
 export { Downloader, type AudioFile, type AudioPreview, type DownloadOptions, type DownloadAttempt } from './Downloader';

@@ -1,5 +1,9 @@
 # Changes
 
+## 2.4.0
+
+- Added `stream(track, { signal })` for progressive playback. It passes the public stream on as it arrives, in the source's own container (`mp3`, `mp4` or `ogg`, with a matching `mime`), so a player can start on the first fragment. On a 2:48 SoundCloud track the first audio bytes arrived after 0.38–0.50 s; a full `download(..., { format: 'auto' })` of the same track was ready after 1.6–2.0 s. Only startup is bounded; cancel with the signal or by destroying the stream. Downloads are unchanged.
+
 ## 2.3.0
 
 - Added [`waveform()`](docs/metadata.md#waveform) and `Track.waveform`: normalized loudness peaks from the public SoundCloud waveform, for progress bars and visualisers.

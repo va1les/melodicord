@@ -792,3 +792,36 @@ test('SQLite writes are batched into one transaction per turn and flushed on clo
         reopened.close();
     }
 });
+
+test('stream() passes fragments on as they arrive, names the container and cancels with the caller', async t => {
+    const gate = Promise.withResolvers();
+    const { fetch, track } = mediaFixture(async path => {
+        if (path === '/4') await gate.promise;
+        return new Response(path);
+    });
+    const music = new Melodicord({ soundCloud: { fetch } });
+    t.after(() => music.dispose());
+    const opened = await music.stream(track);
+    assert.deepEqual({ container: opened.container, mime: opened.mime, milliseconds: opened.milliseconds,
+        seekable: opened.seekable }, { container: 'mp4', mime: 'audio/mp4', milliseconds: 40000, seekable: false });
+    assert.doesNotMatch(JSON.stringify(Object.keys(opened)), /url|signature/);
+    const reader = opened.stream[Symbol.asyncIterator]();
+    // The first fragments are readable while the last one is still on its way.
+    assert.equal(String((await reader.next()).value), '/init');
+    assert.equal(String((await reader.next()).value), '/1');
+    gate.resolve();
+    let rest = '';
+    for (let r = await reader.next(); !r.done; r = await reader.next()) rest += r.value;
+    assert.equal(rest, '/2/3/4');
+
+    const stalled = mediaFixture((_, signal) => new Promise((_, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })));
+    const second = new Melodicord({ soundCloud: { fetch: stalled.fetch } });
+    t.after(() => second.dispose());
+    const controller = new AbortController();
+    const live = await second.stream(stalled.track, { signal: controller.signal });
+    const read = live.stream.toArray();
+    controller.abort();
+    await assert.rejects(read);
+    assert.ok(live.stream.destroyed);
+});

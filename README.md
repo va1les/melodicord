@@ -67,6 +67,15 @@ console.log(clip.path, clip.milliseconds);
 
 This creates a temporary file of up to 30 seconds. The default format is MP3. The `auto` option can remux AAC to M4A. A second request can reuse the file until expiry or disposal. To save a permanent preview with a full download, use `download(track, { preview: true })` as shown above. See [preview lifetime](docs/downloads.md) and [persistent catalog caching](docs/runtime.md).
 
+For a web or app player, `stream()` returns the audio while it is still arriving:
+
+```js
+const { stream, mime, container, milliseconds } = await music.stream(track, { signal });
+stream.pipe(response); // send mime as Content-Type; the length is not known yet
+```
+
+The bytes are the source's own container (no conversion). Use `milliseconds` for the duration while the stream is open: a fragmented MP4 only reports the fragments received so far. To seek freely, save the bytes as they arrive and serve the finished file with ranges.
+
 For an optional custom connection pool, install `undici` in your application. Built-in fetch already reuses connections. The SDK schedules at most eight simultaneous SoundCloud operations per client.
 
 ```js

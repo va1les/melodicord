@@ -4,6 +4,17 @@ import { mkdir, rm, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { Readable } from 'node:stream';
 import { Downloader, reportProgress, type AudioFile, type AudioPreview, type DownloadOptions } from './Downloader';
+import type { StreamContainer } from './providers/SoundCloudStream';
+
+/** A progressive playback stream; `seekable` is false because the length is not known yet. */
+export type PlaybackStream = {
+    stream: Readable;
+    container: StreamContainer;
+    mime: string;
+    milliseconds: number;
+    seekable: false;
+};
+const STREAM_MIME: Record<StreamContainer, string> = { mp3: 'audio/mpeg', mp4: 'audio/mp4', ogg: 'audio/ogg' };
 import { DownloadDiscovery, type DownloadOffer, DownloadError } from './DownloadDiscovery';
 import { Metadata } from './Metadata';
 import { Matcher } from './Matcher';
@@ -389,6 +400,39 @@ export class Melodicord extends EventEmitter<MusicEvents> {
         const timer = setTimeout(() => timeout.abort(new Error('Audio startup timed out.')), 120000);
         try {
             return await this.acquire(track, 'playback', AbortSignal.any([this.signal(signal), timeout.signal]));
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    /**
+     * Open a track for progressive playback. Audio bytes arrive while the transfer continues, in
+     * the source's own container (no conversion), so a player can start on the first fragment.
+     * Only startup is bounded; destroy the stream to cancel. Downloads are unaffected.
+     */
+    async stream(track: Track, options: { signal?: AbortSignal } = {}): Promise<PlaybackStream> {
+        const signal = this.signal(options.signal);
+        signal.throwIfAborted();
+        const source = this.soundCloud;
+        if (!source || !this.audioProviders.includes(source) || track.from !== source.name || !track.id || !track.milliseconds) {
+            throw new AudioUnavailableError('Expected an available SoundCloud track.');
+        }
+        const startup = new AbortController();
+        const timer = setTimeout(() => startup.abort(new Error('Audio startup timed out.')), 30000);
+        try {
+            await this.initialize();
+            const opened = await tools.run(this.config.tools, () =>
+                source.playbackStream(track, AbortSignal.any([signal, startup.signal])));
+            const { stream, container } = opened;
+            // Cancel with the caller, not with the startup deadline.
+            const stop = () => stream.destroy(signal.reason instanceof Error ? signal.reason : undefined);
+            signal.addEventListener('abort', stop, { once: true });
+            this.resources.add(stream);
+            stream.once('close', () => {
+                signal.removeEventListener('abort', stop);
+                this.resources.delete(stream);
+            });
+            return { stream, container, mime: STREAM_MIME[container], milliseconds: track.milliseconds, seekable: false };
         } finally {
             clearTimeout(timer);
         }

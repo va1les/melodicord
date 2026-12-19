@@ -1,5 +1,5 @@
 import { Readable } from 'node:stream';
-import { openSoundCloud } from './SoundCloudStream';
+import { openSoundCloud, type StreamContainer } from './SoundCloudStream';
 import { Cache } from '../Cache';
 import { setTimeout as delay } from 'node:timers/promises';
 import { openMedia } from '../audio/HTTP';
@@ -940,6 +940,43 @@ export class SoundCloud implements AudioProvider, MetadataProvider {
         }
         this.checkRate();
         return { stream: await this.ytDlp.openSoundCloudStream(url, track.id, track.milliseconds, signal), aac: false };
+    }
+
+    /**
+     * The full public stream for progressive playback: bytes are passed on as they arrive, so a
+     * player starts on the first fragment. Same checks as playback; nothing is saved or converted.
+     */
+    async playbackStream(track: Track, signal: AbortSignal): Promise<{ stream: Readable; container: StreamContainer }> {
+        const url = permalink(track.url);
+        if (!url || !track.id || !track.milliseconds || track.from !== this.name || !track.playbackAvailable) {
+            throw new AudioUnavailableError('Missing SoundCloud recording.');
+        }
+        checkStream(track.streamStatus);
+        const data = await this.lookup('direct:' + url, signal, abort => this.info(url, abort));
+        if (!data || String(data.id) !== track.id || data.streamable !== true || data.snipped || data.is_preview) {
+            throw new AudioUnavailableError('Missing, restricted or changed SoundCloud recording.');
+        }
+        checkStream(streamStatus(data));
+        if (this.#api && this.options.native !== false) {
+            try {
+                const { stream, container } = await this.nativeStream(data, track.milliseconds, signal);
+                return { stream, container };
+            } catch (error) {
+                signal.throwIfAborted();
+                if (!canRetryStream(error)) throw error;
+            }
+        }
+        this.checkRate();
+        let selected = '';
+        const stream = await this.ytDlp.openSoundCloudStream(url, track.id, track.milliseconds, signal,
+            format => selected = format);
+        const container: StreamContainer | undefined = /mp3/i.test(selected) ? 'mp3'
+            : /aac|m4a/i.test(selected) ? 'mp4' : /opus|ogg/i.test(selected) ? 'ogg' : undefined;
+        if (!container) {
+            stream.destroy();
+            throw new AudioUnavailableError('Unknown SoundCloud stream container.');
+        }
+        return { stream, container };
     }
 
     private nativeStream(data: Row, milliseconds: number, signal: AbortSignal, preview = false) {

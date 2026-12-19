@@ -5,6 +5,8 @@ import { AudioUnavailableError, ProtectedStreamError } from './types';
 import { ApiUnavailable } from './SoundCloudApi';
 
 type Row = Record<string, unknown>;
+/** The container of the source bytes, as they arrive (no remuxing). */
+export type StreamContainer = 'mp3' | 'mp4' | 'ogg';
 type Segment = { url: string; seconds: number };
 const unavailable = () => new AudioUnavailableError('Invalid or incomplete SoundCloud stream.');
 
@@ -200,5 +202,7 @@ export async function openSoundCloud(data: Row, expected: number, signal: AbortS
         stream = Readable.from(ordered(parts), { objectMode: false, signal });
     }
     stream.once('close', () => stop.abort());
-    return { stream, aac: format.preset.startsWith('aac_') };
+    const container: StreamContainer = format.rank === 0 || format.preset.startsWith('mp3_') ? 'mp3'
+        : format.preset.startsWith('aac_') ? 'mp4' : 'ogg';
+    return { stream, aac: format.preset.startsWith('aac_'), container };
 }
